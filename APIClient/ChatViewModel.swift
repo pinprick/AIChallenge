@@ -31,7 +31,9 @@ final class ChatViewModel: ObservableObject {
         errorMessage = nil
 
         do {
-            let result = try await client.sendMessage(input: trimmed, apiKey: apiKey)
+            // Build OpenAI options from settings.
+            let options = buildOptionsFromSettings()
+            let result = try await client.sendMessage(input: trimmed, apiKey: apiKey, options: options)
             responseText = result
         } catch let error as OpenAIClientError {
             errorMessage = error.userMessage
@@ -41,4 +43,53 @@ final class ChatViewModel: ObservableObject {
 
         isLoading = false
     }
+
+    // MARK: - Helpers
+
+    private func buildOptionsFromSettings() -> Options {
+        let formatSetting = AppSettings.outputFormat()
+
+        let format: Options.Format
+        switch formatSetting {
+        case .plainText:
+            format = .plainText
+        case .jsonSchema:
+            // Fixed JSON schema for the challenge.
+            let schema: JSONValue = .object([
+                "type": .string("object"),
+                "additionalProperties": .bool(false),
+                "properties": .object([
+                    "answer": .object([
+                        "type": .string("string")
+                    ]),
+                    "bullets": .object([
+                        "type": .string("array"),
+                        "items": .object([
+                            "type": .string("string")
+                        ])
+                    ])
+                ]),
+                "required": .array([
+                    .string("answer"),
+                    .string("bullets")
+                ])
+            ])
+
+            format = .jsonSchema(
+                name: "challenge_response",
+                schema: schema,
+                strict: true
+            )
+        }
+
+        let maxTokens = AppSettings.maxOutputTokens()
+        let stopMarker = AppSettings.stopMarker()
+
+        return Options(
+            format: format,
+            maxOutputTokens: maxTokens,
+            stopMarker: stopMarker
+        )
+    }
 }
+

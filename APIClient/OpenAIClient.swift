@@ -1,7 +1,14 @@
 import Foundation
 
 protocol OpenAIClientProtocol {
-    func sendMessage(input: String, apiKey: String) async throws -> String
+    func sendMessage(input: String, apiKey: String, options: Options) async throws -> String
+}
+
+extension OpenAIClientProtocol {
+    
+    func sendMessage(input: String, apiKey: String) async throws -> String {
+        return try await sendMessage(input: input, apiKey: apiKey, options: .init())
+    }
 }
 
 enum OpenAIClientError: Error {
@@ -29,10 +36,85 @@ extension OpenAIClientError {
     }
 }
 
+struct Options {
+    enum Format {
+        case plainText
+        /// Strict JSON output via JSON Schema (Structured Outputs)
+        case jsonSchema(name: String, schema: JSONValue, strict: Bool = true)
+    }
+
+    var format: Format = .plainText
+
+    /// Hard token budget for output (+ reasoning tokens for some models)
+    var maxOutputTokens: Int? = nil
+
+    /// “Stop sequence” emulation for Responses API:
+    /// we instruct the model to end with this marker and then trim it client-side.
+    var stopMarker: String? = nil
+
+    init(format: Format = .plainText,
+         maxOutputTokens: Int? = nil,
+         stopMarker: String? = nil) {
+        self.format = format
+        self.maxOutputTokens = maxOutputTokens
+        self.stopMarker = stopMarker
+    }
+}
+
+enum JSONValue: Encodable {
+    case object([String: JSONValue])
+    case array([JSONValue])
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case null
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .object(let dict):
+            try container.encode(dict)
+        case .array(let arr):
+            try container.encode(arr)
+        case .string(let s):
+            try container.encode(s)
+        case .number(let n):
+            try container.encode(n)
+        case .bool(let b):
+            try container.encode(b)
+        case .null:
+            try container.encodeNil()
+        }
+    }
+}
+
 struct OpenAIClient: OpenAIClientProtocol {
+
     private struct OpenAIRequest: Encodable {
         let model: String
         let input: String
+
+        let maxOutputTokens: Int?
+        let text: TextConfig?
+    }
+
+    private struct TextConfig: Encodable {
+        let format: TextFormat?
+    }
+
+    private struct TextFormat: Encodable {
+        let type: String
+        let name: String?
+        let schema: JSONValue?
+        let strict: Bool?
+
+        static func plainText() -> TextFormat {
+            TextFormat(type: "text", name: nil, schema: nil, strict: nil)
+        }
+
+        static func jsonSchema(name: String, schema: JSONValue, strict: Bool) -> TextFormat {
+            TextFormat(type: "json_schema", name: name, schema: schema, strict: strict)
+        }
     }
 
     private struct OpenAIResponse: Decodable {
@@ -53,7 +135,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let error: APIError
     }
 
-    func sendMessage(input: String, apiKey: String) async throws -> String {
+    func sendMessage(input: String, apiKey: String, options: Options = .init()) async throws -> String {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
         }
@@ -63,7 +145,27 @@ struct OpenAIClient: OpenAIClientProtocol {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let body = OpenAIRequest(model: "gpt-4o-mini", input: input)
+        var finalInput = input
+        if let marker = options.stopMarker, !marker.isEmpty {
+            finalInput += "\n\nВАЖНО: закончи ответ ровно строкой: \(marker)"
+        }
+
+        let textConfig: TextConfig?
+        switch options.format {
+        case .plainText:
+            textConfig = TextConfig(format: .plainText())
+
+        case .jsonSchema(let name, let schema, let strict):
+            let format = TextFormat.jsonSchema(name: name, schema: schema, strict: strict)
+            textConfig = TextConfig(format: format)
+        }
+
+        let body = OpenAIRequest(
+            model: "gpt-4o-mini", 
+            input: finalInput,
+            maxOutputTokens: options.maxOutputTokens,
+            text: textConfig
+        )
         let encoder = JSONEncoder()
         request.httpBody = try encoder.encode(body)
 

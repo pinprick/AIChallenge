@@ -5,6 +5,13 @@ struct SettingsView: View {
     @State private var savedKeyMasked: String? = nil
     @State private var saveSuccessMessage: String? = nil
 
+    // LLM output control
+    @State private var outputFormat: AppSettings.OutputFormat = .plainText
+    @State private var maxTokensText: String = ""
+    @State private var isUnlimitedTokens: Bool = true
+    @State private var isStopMarkerEnabled: Bool = false
+    @State private var stopMarkerText: String = ""
+
     private let keychain: KeychainManaging = KeychainManager()
 
     var body: some View {
@@ -42,10 +49,76 @@ struct SettingsView: View {
                         .font(.footnote)
                 }
             }
+
+            Section(header: Text("LLM Output Control")) {
+                // Format picker
+                Picker("Output format", selection: $outputFormat) {
+                    Text("Plain text").tag(AppSettings.OutputFormat.plainText)
+                    Text("JSON (schema)").tag(AppSettings.OutputFormat.jsonSchema)
+                }
+                .pickerStyle(.segmented)
+                Text(helpTextForFormat)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                // Max output tokens
+                Toggle("Unlimited tokens", isOn: $isUnlimitedTokens)
+                HStack {
+                    Text("Max output tokens")
+                    Spacer()
+                    TextField("e.g. 256", text: $maxTokensText)
+                        .keyboardType(.numberPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 100)
+                        .disabled(isUnlimitedTokens)
+                }
+                Text("Hard cap on output length.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                // Stop marker
+                Toggle("Enable stop marker", isOn: $isStopMarkerEnabled)
+                HStack {
+                    Text("Stop marker")
+                    Spacer()
+                    TextField("<END>", text: $stopMarkerText)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 150)
+                        .disabled(!isStopMarkerEnabled)
+                }
+                Text("Model ends with marker; app trims everything after it.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("Settings")
         .onAppear {
             loadExistingKey()
+            loadSettings()
+        }
+        .onChange(of: outputFormat) { newValue in
+            AppSettings.setOutputFormat(newValue)
+        }
+        .onChange(of: isUnlimitedTokens) { _ in
+            persistMaxTokens()
+        }
+        .onChange(of: maxTokensText) { _ in
+            persistMaxTokens()
+        }
+        .onChange(of: isStopMarkerEnabled) { _ in
+            persistStopMarker()
+        }
+        .onChange(of: stopMarkerText) { _ in
+            persistStopMarker()
+        }
+    }
+
+    private var helpTextForFormat: String {
+        switch outputFormat {
+        case .plainText:
+            return "Free-form text output."
+        case .jsonSchema:
+            return "Forces valid JSON output using a schema."
         }
     }
 
@@ -70,5 +143,58 @@ struct SettingsView: View {
         } else {
             saveSuccessMessage = "Failed to save API key. Please try again."
         }
+    }
+
+    // MARK: - LLM settings
+
+    private func loadSettings() {
+        // Format
+        outputFormat = AppSettings.outputFormat()
+
+        // Max tokens
+        if let tokens = AppSettings.maxOutputTokens() {
+            isUnlimitedTokens = false
+            maxTokensText = String(tokens)
+        } else {
+            isUnlimitedTokens = true
+            maxTokensText = ""
+        }
+
+        // Stop marker
+        if let marker = AppSettings.stopMarker(), !marker.isEmpty {
+            isStopMarkerEnabled = true
+            stopMarkerText = marker
+        } else {
+            isStopMarkerEnabled = false
+            stopMarkerText = ""
+        }
+    }
+
+    private func persistMaxTokens() {
+        guard !isUnlimitedTokens else {
+            AppSettings.setMaxOutputTokens(nil)
+            return
+        }
+
+        // Only digits allowed; invalid input treated as nil (unlimited)
+        let digitsOnly = maxTokensText.filter { $0.isNumber }
+        if digitsOnly != maxTokensText {
+            maxTokensText = digitsOnly
+        }
+
+        if let value = Int(digitsOnly), (16...1024).contains(value) {
+            AppSettings.setMaxOutputTokens(value)
+        } else {
+            AppSettings.setMaxOutputTokens(nil)
+        }
+    }
+
+    private func persistStopMarker() {
+        guard isStopMarkerEnabled else {
+            AppSettings.setStopMarker(nil)
+            return
+        }
+
+        AppSettings.setStopMarker(stopMarkerText.isEmpty ? nil : stopMarkerText)
     }
 }
