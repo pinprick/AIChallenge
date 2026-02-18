@@ -31,8 +31,24 @@ final class ChatViewModel: ObservableObject {
         errorMessage = nil
 
         do {
+            // Resolve instruction preset from settings.
+            let preset = AppSettings.instructionPreset()
+            let instructions = preset.instructionsString
+
+            // Log request details for debugging.
+            print("USER PROMPT: \(trimmed)")
+            print("INSTRUCTIONS PRESET: \(preset.title)")
+            if let instructions {
+                print("INSTRUCTIONS: \(instructions)")
+                let effective = instructions + "\n\n" + trimmed
+                print("EFFECTIVE REQUEST: \(effective)")
+            } else {
+                print("INSTRUCTIONS: NONE")
+                print("EFFECTIVE REQUEST: \(trimmed)")
+            }
+
             // Build OpenAI options from settings.
-            let options = buildOptionsFromSettings()
+            let options = buildOptionsFromSettings(instructions: instructions)
             let result = try await client.sendMessage(input: trimmed, apiKey: apiKey, options: options)
             responseText = result
         } catch let error as OpenAIClientError {
@@ -46,7 +62,7 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - Helpers
 
-    private func buildOptionsFromSettings() -> Options {
+    private func buildOptionsFromSettings(instructions: String?) -> Options {
         let formatSetting = AppSettings.outputFormat()
 
         let format: Options.Format
@@ -88,7 +104,8 @@ final class ChatViewModel: ObservableObject {
         return Options(
             format: format,
             maxOutputTokens: maxTokens,
-            stopMarker: stopMarker
+            stopMarker: stopMarker,
+            instructions: instructions
         )
     }
 }

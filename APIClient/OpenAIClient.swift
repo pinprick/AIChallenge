@@ -52,12 +52,18 @@ struct Options {
     /// we instruct the model to end with this marker and then trim it client-side.
     var stopMarker: String? = nil
 
+    /// High-level instructions sent with the request.
+    /// Derived from `AppSettings.InstructionPreset`.
+    var instructions: String? = nil
+
     init(format: Format = .plainText,
          maxOutputTokens: Int? = nil,
-         stopMarker: String? = nil) {
+         stopMarker: String? = nil,
+         instructions: String? = nil) {
         self.format = format
         self.maxOutputTokens = maxOutputTokens
         self.stopMarker = stopMarker
+        self.instructions = instructions
     }
 }
 
@@ -93,7 +99,7 @@ struct OpenAIClient: OpenAIClientProtocol {
     private struct OpenAIRequest: Encodable {
         let model: String
         let input: String
-
+        let instructions: String?
         let maxOutputTokens: Int?
         let text: TextConfig?
     }
@@ -163,6 +169,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let body = OpenAIRequest(
             model: "gpt-4o-mini", 
             input: finalInput,
+            instructions: options.instructions,
             maxOutputTokens: options.maxOutputTokens,
             text: textConfig
         )

@@ -12,6 +12,8 @@ struct SettingsView: View {
     @State private var isStopMarkerEnabled: Bool = false
     @State private var stopMarkerText: String = ""
 
+    @State private var instructionPreset: AppSettings.InstructionPreset = .none
+
     private let keychain: KeychainManaging = KeychainManager()
 
     var body: some View {
@@ -90,6 +92,19 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            Section(header: Text("Instructions preset")) {
+                Picker("Preset", selection: $instructionPreset) {
+                    ForEach(AppSettings.InstructionPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Text("High-level instructions that are sent with your prompt.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -110,6 +125,9 @@ struct SettingsView: View {
         }
         .onChange(of: stopMarkerText) { _ in
             persistStopMarker()
+        }
+        .onChange(of: instructionPreset) { newValue in
+            AppSettings.setInstructionPreset(newValue)
         }
     }
 
@@ -168,6 +186,8 @@ struct SettingsView: View {
             isStopMarkerEnabled = false
             stopMarkerText = ""
         }
+
+        instructionPreset = AppSettings.instructionPreset()
     }
 
     private func persistMaxTokens() {
