@@ -56,14 +56,19 @@ struct Options {
     /// Derived from `AppSettings.InstructionPreset`.
     var instructions: String? = nil
 
+    /// Temperature for sampling (0.0 to 2.0).
+    var temperature: Double? = nil
+
     init(format: Format = .plainText,
          maxOutputTokens: Int? = nil,
          stopMarker: String? = nil,
-         instructions: String? = nil) {
+         instructions: String? = nil,
+         temperature: Double? = nil) {
         self.format = format
         self.maxOutputTokens = maxOutputTokens
         self.stopMarker = stopMarker
         self.instructions = instructions
+        self.temperature = temperature
     }
 }
 
@@ -100,6 +105,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let model: String
         let input: String
         let instructions: String?
+        let temperature: Double?
         let maxOutputTokens: Int?
         let text: TextConfig?
     }
@@ -170,6 +176,7 @@ struct OpenAIClient: OpenAIClientProtocol {
             model: "gpt-4o-mini", 
             input: finalInput,
             instructions: options.instructions,
+            temperature: options.temperature,
             maxOutputTokens: options.maxOutputTokens,
             text: textConfig
         )

@@ -35,6 +35,9 @@ final class ChatViewModel: ObservableObject {
             let preset = AppSettings.instructionPreset()
             let instructions = preset.instructionsString
 
+            // Resolve temperature from settings.
+            let temperature = AppSettings.temperature()
+
             // Log request details for debugging.
             print("USER PROMPT: \(trimmed)")
             print("INSTRUCTIONS PRESET: \(preset.title)")
@@ -46,9 +49,10 @@ final class ChatViewModel: ObservableObject {
                 print("INSTRUCTIONS: NONE")
                 print("EFFECTIVE REQUEST: \(trimmed)")
             }
+            print("TEMPERATURE: \(temperature)")
 
             // Build OpenAI options from settings.
-            let options = buildOptionsFromSettings(instructions: instructions)
+            let options = buildOptionsFromSettings(instructions: instructions, temperature: temperature)
             let result = try await client.sendMessage(input: trimmed, apiKey: apiKey, options: options)
             responseText = result
         } catch let error as OpenAIClientError {
@@ -62,7 +66,7 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - Helpers
 
-    private func buildOptionsFromSettings(instructions: String?) -> Options {
+    private func buildOptionsFromSettings(instructions: String?, temperature: Double) -> Options {
         let formatSetting = AppSettings.outputFormat()
 
         let format: Options.Format
@@ -105,7 +109,8 @@ final class ChatViewModel: ObservableObject {
             format: format,
             maxOutputTokens: maxTokens,
             stopMarker: stopMarker,
-            instructions: instructions
+            instructions: instructions,
+            temperature: temperature
         )
     }
 }

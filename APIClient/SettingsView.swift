@@ -13,6 +13,7 @@ struct SettingsView: View {
     @State private var stopMarkerText: String = ""
 
     @State private var instructionPreset: AppSettings.InstructionPreset = .none
+    @AppStorage("app_temperature") private var temperature: Double = 0.7
 
     private let keychain: KeychainManaging = KeychainManager()
 
@@ -105,6 +106,22 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            Section(header: Text("Temperature")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Temperature")
+                        Spacer()
+                        Text(String(format: "%.1f", temperature))
+                            .font(.body)
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $temperature, in: 0.0...2.0, step: 0.1)
+                }
+                Text("Controls randomness. Lower values (0.0-0.5) are more deterministic, higher values (1.0-2.0) are more creative.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -128,6 +145,9 @@ struct SettingsView: View {
         }
         .onChange(of: instructionPreset) { newValue in
             AppSettings.setInstructionPreset(newValue)
+        }
+        .onChange(of: temperature) { newValue in
+            AppSettings.setTemperature(newValue)
         }
     }
 
@@ -188,6 +208,9 @@ struct SettingsView: View {
         }
 
         instructionPreset = AppSettings.instructionPreset()
+        
+        // Temperature
+        temperature = AppSettings.temperature()
     }
 
     private func persistMaxTokens() {

@@ -51,6 +51,7 @@ struct AppSettings {
         static let maxOutputTokens = "app_max_output_tokens"
         static let stopMarker = "app_stop_marker"
         static let instructionPreset = "llm_instruction_preset"
+        static let temperature = "app_temperature"
     }
 
     // MARK: - Output format
@@ -123,6 +124,29 @@ struct AppSettings {
 
     static func setInstructionPreset(_ preset: InstructionPreset) {
         defaults.set(preset.rawValue, forKey: Keys.instructionPreset)
+    }
+
+    // MARK: - Temperature
+
+    /// Returns the saved temperature value, or 0.7 (default) if not set.
+    static func temperature() -> Double {
+        if defaults.object(forKey: Keys.temperature) == nil {
+            return 0.7
+        }
+        let value = defaults.double(forKey: Keys.temperature)
+        return value.clamped(to: 0.0...2.0)
+    }
+
+    /// Persists the temperature value (0.0 to 2.0).
+    static func setTemperature(_ temperature: Double) {
+        let clamped = temperature.clamped(to: 0.0...2.0)
+        defaults.set(clamped, forKey: Keys.temperature)
+    }
+}
+
+extension Double {
+    func clamped(to range: ClosedRange<Double>) -> Double {
+        return Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }
 
