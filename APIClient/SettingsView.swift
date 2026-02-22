@@ -4,6 +4,7 @@ struct SettingsView: View {
     @State private var apiKey: String = ""
     @State private var savedKeyMasked: String? = nil
     @State private var saveSuccessMessage: String? = nil
+    @AppStorage(AISettingsKeys.model) private var selectedModelRaw: String = OpenAIModel.gpt52.rawValue
 
     // LLM output control
     @State private var outputFormat: AppSettings.OutputFormat = .plainText
@@ -94,6 +95,19 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(header: Text("Model")) {
+                Picker("OpenAI model", selection: $selectedModelRaw) {
+                    ForEach(OpenAIModel.allCases) { model in
+                        Text(model.displayName).tag(model.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Text("Selected: \(selectedModel.displayName) (\(selectedModel.rawValue))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(header: Text("Instructions preset")) {
                 Picker("Preset", selection: $instructionPreset) {
                     ForEach(AppSettings.InstructionPreset.allCases) { preset in
@@ -125,6 +139,9 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .onAppear {
+            if OpenAIModel(rawValue: selectedModelRaw) == nil {
+                selectedModelRaw = OpenAIModel.gpt52.rawValue
+            }
             loadExistingKey()
             loadSettings()
         }
@@ -149,6 +166,10 @@ struct SettingsView: View {
         .onChange(of: temperature) { newValue in
             AppSettings.setTemperature(newValue)
         }
+    }
+
+    private var selectedModel: OpenAIModel {
+        OpenAIModel(rawValue: selectedModelRaw) ?? .gpt52
     }
 
     private var helpTextForFormat: String {

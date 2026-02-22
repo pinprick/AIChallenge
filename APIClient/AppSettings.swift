@@ -1,5 +1,40 @@
 import Foundation
 
+enum AISettingsKeys {
+    static let model = "ai.model"
+}
+
+enum OpenAIModel: String, CaseIterable, Identifiable {
+    case gpt52 = "gpt-5.2"
+    case gpt51 = "gpt-5.1"
+    case gpt5Mini = "gpt-5-mini"
+    case gpt5Nano = "gpt-5-nano"
+    case gpt41 = "gpt-4.1"
+    case gpt41Mini = "gpt-4.1-mini"
+    case gpt41Nano = "gpt-4.1-nano"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .gpt52:
+            return "GPT-5.2"
+        case .gpt51:
+            return "GPT-5.1"
+        case .gpt5Mini:
+            return "GPT-5 mini"
+        case .gpt5Nano:
+            return "GPT-5 nano"
+        case .gpt41:
+            return "GPT-4.1"
+        case .gpt41Mini:
+            return "GPT-4.1 mini"
+        case .gpt41Nano:
+            return "GPT-4.1 nano"
+        }
+    }
+}
+
 /// Lightweight wrapper around `UserDefaults` for app-wide settings.
 struct AppSettings {
 
@@ -149,4 +184,3 @@ extension Double {
         return Swift.min(Swift.max(self, range.lowerBound), range.upperBound)
     }
 }
-

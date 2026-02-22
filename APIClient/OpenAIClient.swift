@@ -147,6 +147,15 @@ struct OpenAIClient: OpenAIClientProtocol {
         let error: APIError
     }
 
+    private var selectedModel: OpenAIModel {
+        let rawValue = UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? ""
+        return OpenAIModel(rawValue: rawValue) ?? .gpt52
+    }
+
+    private var selectedModelId: String {
+        selectedModel.rawValue
+    }
+
     func sendMessage(input: String, apiKey: String, options: Options = .init()) async throws -> String {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
@@ -172,8 +181,10 @@ struct OpenAIClient: OpenAIClientProtocol {
             textConfig = TextConfig(format: format)
         }
 
+        print("🧠 OpenAI model: \(selectedModelId) (\(selectedModel.displayName))")
+
         let body = OpenAIRequest(
-            model: "gpt-4o-mini", 
+            model: selectedModelId,
             input: finalInput,
             instructions: options.instructions,
             temperature: options.temperature,
