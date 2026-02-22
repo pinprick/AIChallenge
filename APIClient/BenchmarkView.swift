@@ -66,21 +66,27 @@ struct BenchmarkView: View {
                     }
 
                     ForEach(results) { result in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 12) {
-                                tableCell(result.model, width: 110)
-                                tableCell("\(result.latencyMs)", width: 80)
-                                tableCell("\(result.inputTokens)/\(result.outputTokens)/\(result.totalTokens)", width: 170)
-                                tableCell(String(format: "$%.6f", result.costUSD), width: 90)
-                                tableCell(String(format: "%.2f", result.tokensPerSecond), width: 90)
-                            }
+                        NavigationLink {
+                            BenchmarkResultDetailView(result: result)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 12) {
+                                    tableCell(result.model, width: 110)
+                                    tableCell("\(result.latencyMs)", width: 80)
+                                    tableCell("\(result.inputTokens)/\(result.outputTokens)/\(result.totalTokens)", width: 170)
+                                    tableCell(String(format: "$%.6f", result.costUSD), width: 90)
+                                    tableCell(String(format: "%.2f", result.tokensPerSecond), width: 90)
+                                }
 
-                            Text(result.text)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.leading, 2)
+                                Text(previewText(for: result.text))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .padding(.leading, 2)
+                            }
                         }
+                        .buttonStyle(.plain)
                         .padding(.vertical, 6)
                         .overlay(alignment: .bottom) {
                             Divider()
@@ -116,6 +122,17 @@ struct BenchmarkView: View {
         results = []
         results = await runner.run(prompt: trimmed)
         isRunning = false
+    }
+
+    private func previewText(for text: String) -> String {
+        let firstLine = text
+            .components(separatedBy: .newlines)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        guard firstLine.count > 120 else { return firstLine }
+        let index = firstLine.index(firstLine.startIndex, offsetBy: 120)
+        return String(firstLine[..<index]) + "..."
     }
 }
 
