@@ -72,6 +72,14 @@ struct ContentView: View {
             .padding()
             .navigationTitle("Chat")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink {
+                        BenchmarkView()
+                    } label: {
+                        Text("Benchmark")
+                    }
+                }
+
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink {
                         SettingsView()

@@ -13,6 +13,7 @@ extension OpenAIClientProtocol {
 
 enum OpenAIClientError: Error {
     case invalidURL
+    case missingAPIKey
     case requestFailed
     case decodingFailed
     case missingOutput
@@ -24,6 +25,8 @@ extension OpenAIClientError {
         switch self {
         case .invalidURL:
             return "Invalid API URL."
+        case .missingAPIKey:
+            return "Missing API key. Please enter your API key in Settings."
         case .requestFailed:
             return "Network request failed. Check your internet connection and try again."
         case .decodingFailed:
@@ -99,6 +102,16 @@ enum JSONValue: Encodable {
     }
 }
 
+struct OpenAIResponse {
+    struct Usage {
+        let inputTokens: Int
+        let outputTokens: Int
+    }
+
+    let text: String
+    let usage: Usage
+}
+
 struct OpenAIClient: OpenAIClientProtocol {
 
     private struct OpenAIRequest: Encodable {
@@ -129,15 +142,26 @@ struct OpenAIClient: OpenAIClientProtocol {
         }
     }
 
-    private struct OpenAIResponse: Decodable {
+    private struct APIResponsePayload: Decodable {
         struct Output: Decodable {
             struct Content: Decodable {
-                let text: String
+                let text: String?
             }
-            let content: [Content]
+            let content: [Content]?
+        }
+
+        struct Usage: Decodable {
+            let inputTokens: Int?
+            let outputTokens: Int?
+
+            enum CodingKeys: String, CodingKey {
+                case inputTokens = "input_tokens"
+                case outputTokens = "output_tokens"
+            }
         }
 
         let output: [Output]
+        let usage: Usage?
     }
 
     private struct OpenAIErrorResponse: Decodable {
@@ -156,7 +180,30 @@ struct OpenAIClient: OpenAIClientProtocol {
         selectedModel.rawValue
     }
 
+    func send(prompt: String, model: String) async throws -> OpenAIResponse {
+        let keychain = KeychainManager()
+        guard let apiKey = keychain.readKey(), !apiKey.isEmpty else {
+            throw OpenAIClientError.missingAPIKey
+        }
+        return try await sendRequest(
+            input: prompt,
+            apiKey: apiKey,
+            modelId: model,
+            options: .init()
+        )
+    }
+
     func sendMessage(input: String, apiKey: String, options: Options = .init()) async throws -> String {
+        let response = try await sendRequest(
+            input: input,
+            apiKey: apiKey,
+            modelId: selectedModelId,
+            options: options
+        )
+        return response.text
+    }
+
+    private func sendRequest(input: String, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
         }
@@ -181,10 +228,11 @@ struct OpenAIClient: OpenAIClientProtocol {
             textConfig = TextConfig(format: format)
         }
 
-        print("🧠 OpenAI model: \(selectedModelId) (\(selectedModel.displayName))")
+        let modelDisplayName = OpenAIModel(rawValue: modelId)?.displayName ?? modelId
+        print("🧠 OpenAI model: \(modelId) (\(modelDisplayName))")
 
         let body = OpenAIRequest(
-            model: selectedModelId,
+            model: modelId,
             input: finalInput,
             instructions: options.instructions,
             temperature: options.temperature,
@@ -204,16 +252,24 @@ struct OpenAIClient: OpenAIClientProtocol {
             }
         }
 
-        let decoded = try JSONDecoder().decode(OpenAIResponse.self, from: data)
+        let decoded = try JSONDecoder().decode(APIResponsePayload.self, from: data)
 
         let texts: [String] = decoded.output.flatMap { output in
-            output.content.map { $0.text }
+            (output.content ?? []).compactMap { $0.text }
         }
 
         guard !texts.isEmpty else {
             throw OpenAIClientError.missingOutput
         }
 
-        return texts.joined(separator: "\n\n")
+        let usage = OpenAIResponse.Usage(
+            inputTokens: decoded.usage?.inputTokens ?? 0,
+            outputTokens: decoded.usage?.outputTokens ?? 0
+        )
+
+        return OpenAIResponse(
+            text: texts.joined(separator: "\n\n"),
+            usage: usage
+        )
     }
 }
