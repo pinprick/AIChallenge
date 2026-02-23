@@ -114,9 +114,34 @@ struct OpenAIResponse {
 
 struct OpenAIClient: OpenAIClientProtocol {
 
+    private enum RequestInput: Encodable {
+        case text(String)
+        case conversation([APIInputMessage])
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .text(let value):
+                try container.encode(value)
+            case .conversation(let messages):
+                try container.encode(messages)
+            }
+        }
+    }
+
+    private struct APIInputMessage: Encodable {
+        let role: String
+        let content: [APIInputContent]
+    }
+
+    private struct APIInputContent: Encodable {
+        let type: String
+        let text: String
+    }
+
     private struct OpenAIRequest: Encodable {
         let model: String
-        let input: String
+        let input: RequestInput
         let instructions: String?
         let temperature: Double?
         let maxOutputTokens: Int?
@@ -186,16 +211,40 @@ struct OpenAIClient: OpenAIClientProtocol {
             throw OpenAIClientError.missingAPIKey
         }
         return try await sendRequest(
-            input: prompt,
+            input: .text(prompt),
             apiKey: apiKey,
             modelId: model,
             options: .init()
         )
     }
 
+    func sendConversation(messages: [Message], apiKey: String, model: String, options: Options = .init()) async throws -> OpenAIResponse {
+        let apiMessages = messages.map { message in
+            let contentType: String
+            switch message.role {
+            case .assistant:
+                contentType = "output_text"
+            case .system, .user:
+                contentType = "input_text"
+            }
+
+            return APIInputMessage(
+                role: message.role.rawValue,
+                content: [APIInputContent(type: contentType, text: message.content)]
+            )
+        }
+
+        return try await sendRequest(
+            input: .conversation(apiMessages),
+            apiKey: apiKey,
+            modelId: model,
+            options: options
+        )
+    }
+
     func sendMessage(input: String, apiKey: String, options: Options = .init()) async throws -> String {
         let response = try await sendRequest(
-            input: input,
+            input: .text(input),
             apiKey: apiKey,
             modelId: selectedModelId,
             options: options
@@ -203,7 +252,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         return response.text
     }
 
-    private func sendRequest(input: String, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
+    private func sendRequest(input: RequestInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
         }
@@ -213,9 +262,23 @@ struct OpenAIClient: OpenAIClientProtocol {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        var finalInput = input
+        let finalInput: RequestInput
         if let marker = options.stopMarker, !marker.isEmpty {
-            finalInput += "\n\nВАЖНО: закончи ответ ровно строкой: \(marker)"
+            switch input {
+            case .text(let text):
+                finalInput = .text(text + "\n\nВАЖНО: закончи ответ ровно строкой: \(marker)")
+            case .conversation(var messages):
+                if let last = messages.last {
+                    let adjustedLast = APIInputMessage(
+                        role: last.role,
+                        content: [APIInputContent(type: "input_text", text: "\(last.content.first?.text ?? "")\n\nВАЖНО: закончи ответ ровно строкой: \(marker)")]
+                    )
+                    messages[messages.count - 1] = adjustedLast
+                }
+                finalInput = .conversation(messages)
+            }
+        } else {
+            finalInput = input
         }
 
         let textConfig: TextConfig?
