@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Notification.Name {
+    static let chatDeleted = Notification.Name("chatDeleted")
+}
+
 struct ChatsListView: View {
     let store: any ChatStoreProtocol
     let client: OpenAIClient
@@ -7,6 +11,7 @@ struct ChatsListView: View {
 
     @State private var chats: [ChatSummary] = []
     @State private var errorMessage: String?
+    @State private var chatPendingDeletion: ChatSummary?
 
     var body: some View {
         List {
@@ -62,6 +67,29 @@ struct ChatsListView: View {
             }
         }
         .onAppear(perform: loadChats)
+        .confirmationDialog(
+            "Delete chat?",
+            isPresented: Binding(
+                get: { chatPendingDeletion != nil },
+                set: { newValue in
+                    if !newValue {
+                        chatPendingDeletion = nil
+                    }
+                }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("Delete", role: .destructive) {
+                if let chatPendingDeletion {
+                    deleteConfirmed(chatPendingDeletion)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                chatPendingDeletion = nil
+            }
+        } message: {
+            Text("This will remove the chat and its history. This can't be undone.")
+        }
         .alert("Error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { newValue in
@@ -92,14 +120,27 @@ struct ChatsListView: View {
     }
 
     private func deleteChats(at offsets: IndexSet) {
-        do {
-            for index in offsets {
-                let id = chats[index].id
-                try store.deleteChat(id: id)
+        guard let firstIndex = offsets.first else { return }
+        chatPendingDeletion = chats[firstIndex]
+    }
+
+    private func deleteConfirmed(_ chat: ChatSummary) {
+        chatPendingDeletion = nil
+
+        Task {
+            do {
+                try await store.deleteChat(id: chat.id)
+
+                await MainActor.run {
+                    print("Deleted chat \(chat.id.uuidString) (\(chat.title))")
+                    chats.removeAll { $0.id == chat.id }
+                    NotificationCenter.default.post(name: .chatDeleted, object: chat.id)
+                }
+            } catch {
+                await MainActor.run {
+                    errorMessage = "Failed to delete chat."
+                }
             }
-            loadChats()
-        } catch {
-            errorMessage = "Failed to delete chat."
         }
     }
 }

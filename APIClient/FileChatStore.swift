@@ -71,7 +71,7 @@ final class FileChatStore: ChatStoreProtocol {
         try saveIndex(index)
     }
 
-    func deleteChat(id: UUID) throws {
+    func deleteChat(id: UUID) async throws {
         let fileURL = chatFileURL(id: id)
         if fileManager.fileExists(atPath: fileURL.path) {
             try fileManager.removeItem(at: fileURL)

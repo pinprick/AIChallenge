@@ -7,6 +7,7 @@ struct ChatDetailView: View {
     let keychain: KeychainManaging
     let onChatChanged: () -> Void
 
+    @Environment(\.dismiss) private var dismiss
     @State private var agent: ChatAgent?
     @State private var messages: [Message] = []
     @State private var chatTitle: String = "Chat"
@@ -60,6 +61,12 @@ struct ChatDetailView: View {
         .navigationTitle(chatTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: loadChat)
+        .onReceive(NotificationCenter.default.publisher(for: .chatDeleted)) { notification in
+            guard let deletedChatID = notification.object as? UUID else { return }
+            if deletedChatID == chatId {
+                dismiss()
+            }
+        }
         .alert("Error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { newValue in

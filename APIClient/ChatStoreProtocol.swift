@@ -5,5 +5,5 @@ protocol ChatStoreProtocol {
     func loadChats() throws -> [ChatSummary]
     func loadChat(id: UUID) throws -> Chat
     func save(chat: Chat) throws
-    func deleteChat(id: UUID) throws
+    func deleteChat(id: UUID) async throws
 }
