@@ -114,7 +114,7 @@ struct OpenAIResponse {
 
 struct OpenAIClient: OpenAIClientProtocol {
 
-    private enum RequestInput: Encodable {
+    enum ResponsesInput: Encodable {
         case text(String)
         case conversation([APIInputMessage])
 
@@ -129,23 +129,29 @@ struct OpenAIClient: OpenAIClientProtocol {
         }
     }
 
-    private struct APIInputMessage: Encodable {
+    struct APIInputMessage: Encodable {
         let role: String
         let content: [APIInputContent]
     }
 
-    private struct APIInputContent: Encodable {
+    struct APIInputContent: Encodable {
         let type: String
         let text: String
     }
 
     private struct OpenAIRequest: Encodable {
         let model: String
-        let input: RequestInput
+        let input: ResponsesInput
         let instructions: String?
         let temperature: Double?
         let maxOutputTokens: Int?
         let text: TextConfig?
+    }
+
+    private struct InputTokensRequest: Encodable {
+        let model: String
+        let input: ResponsesInput
+        let instructions: String?
     }
 
     private struct TextConfig: Encodable {
@@ -196,6 +202,16 @@ struct OpenAIClient: OpenAIClientProtocol {
         let error: APIError
     }
 
+    private struct InputTokensResponse: Decodable {
+        let inputTokens: Int?
+        let usage: APIResponsePayload.Usage?
+
+        enum CodingKeys: String, CodingKey {
+            case inputTokens = "input_tokens"
+            case usage
+        }
+    }
+
     private var selectedModel: OpenAIModel {
         let rawValue = UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? ""
         return OpenAIModel(rawValue: rawValue) ?? .gpt52
@@ -219,20 +235,7 @@ struct OpenAIClient: OpenAIClientProtocol {
     }
 
     func sendConversation(messages: [Message], apiKey: String, model: String, options: Options = .init()) async throws -> OpenAIResponse {
-        let apiMessages = messages.map { message in
-            let contentType: String
-            switch message.role {
-            case .assistant:
-                contentType = "output_text"
-            case .system, .user:
-                contentType = "input_text"
-            }
-
-            return APIInputMessage(
-                role: message.role.rawValue,
-                content: [APIInputContent(type: contentType, text: message.content)]
-            )
-        }
+        let apiMessages = Self.makeAPIInputMessages(from: messages)
 
         return try await sendRequest(
             input: .conversation(apiMessages),
@@ -240,6 +243,47 @@ struct OpenAIClient: OpenAIClientProtocol {
             modelId: model,
             options: options
         )
+    }
+
+    func countInputTokens(
+        model: String,
+        input: ResponsesInput,
+        instructions: String?,
+        apiKey: String
+    ) async throws -> Int {
+        guard let url = URL(string: "https://api.openai.com/v1/responses/input_tokens") else {
+            throw OpenAIClientError.invalidURL
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        let body = InputTokensRequest(
+            model: model,
+            input: input,
+            instructions: instructions
+        )
+        request.httpBody = try JSONEncoder().encode(body)
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+
+        if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
+            if let apiError = try? JSONDecoder().decode(OpenAIErrorResponse.self, from: data) {
+                throw OpenAIClientError.apiError(apiError.error.message)
+            }
+            throw OpenAIClientError.requestFailed
+        }
+
+        let decoded = try JSONDecoder().decode(InputTokensResponse.self, from: data)
+        if let direct = decoded.inputTokens {
+            return direct
+        }
+        if let usageTokens = decoded.usage?.inputTokens {
+            return usageTokens
+        }
+        throw OpenAIClientError.decodingFailed
     }
 
     func sendMessage(input: String, apiKey: String, options: Options = .init()) async throws -> String {
@@ -252,7 +296,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         return response.text
     }
 
-    private func sendRequest(input: RequestInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
+    private func sendRequest(input: ResponsesInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
         }
@@ -262,7 +306,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let finalInput: RequestInput
+        let finalInput: ResponsesInput
         if let marker = options.stopMarker, !marker.isEmpty {
             switch input {
             case .text(let text):
@@ -334,5 +378,22 @@ struct OpenAIClient: OpenAIClientProtocol {
             text: texts.joined(separator: "\n\n"),
             usage: usage
         )
+    }
+
+    static func makeAPIInputMessages(from messages: [Message]) -> [APIInputMessage] {
+        messages.map { message in
+            let contentType: String
+            switch message.role {
+            case .assistant:
+                contentType = "output_text"
+            case .system, .user:
+                contentType = "input_text"
+            }
+
+            return APIInputMessage(
+                role: message.role.rawValue,
+                content: [APIInputContent(type: contentType, text: message.content)]
+            )
+        }
     }
 }

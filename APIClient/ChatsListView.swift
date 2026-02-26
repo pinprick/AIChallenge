@@ -45,10 +45,22 @@ struct ChatsListView: View {
         .navigationTitle("Chats")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    BenchmarkView()
-                } label: {
-                    Text("Benchmark")
+                HStack {
+                    NavigationLink {
+                        BenchmarkView()
+                    } label: {
+                        Text("Benchmark")
+                    }
+
+                    NavigationLink {
+                        TokenDebugView(
+                            store: store,
+                            client: client,
+                            keychain: keychain
+                        )
+                    } label: {
+                        Text("Token Debug")
+                    }
                 }
             }
 

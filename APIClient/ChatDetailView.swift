@@ -14,6 +14,7 @@ struct ChatDetailView: View {
     @State private var inputText: String = ""
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
+    @State private var latestTurn: TurnRecord?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -28,6 +29,18 @@ struct ChatDetailView: View {
 
             if isLoading {
                 ProgressView("Thinking...")
+            }
+
+            if let latestTurn {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Last metrics")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(metricsPreview(for: latestTurn))
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 8) {
@@ -106,6 +119,7 @@ struct ChatDetailView: View {
             )
             messages = chat.messages
             chatTitle = chat.title
+            latestTurn = chat.turns.last
         } catch {
             errorMessage = "Failed to load chat."
         }
@@ -120,17 +134,32 @@ struct ChatDetailView: View {
         errorMessage = nil
 
         do {
-            _ = try await agent.send(userText: trimmed)
+            let response = try await agent.send(userText: trimmed)
             messages = agent.messages
             chatTitle = agent.title
+            latestTurn = response.turn
             inputText = ""
             onChatChanged()
         } catch let error as OpenAIClientError {
             errorMessage = error.userMessage
+            latestTurn = agent.turns.last
         } catch {
             errorMessage = "Something went wrong. Please try again."
+            latestTurn = agent.turns.last
         }
 
         isLoading = false
+    }
+
+    private func metricsPreview(for turn: TurnRecord) -> String {
+        let metrics = turn.metrics
+        let costText: String
+        if let cost = metrics.costTotal {
+            costText = String(format: "$%.6f", cost)
+        } else {
+            costText = "—"
+        }
+
+        return "user=\(metrics.userMessageTokens) history=\(metrics.historyTokens) input=\(metrics.requestInputTokens) output=\(metrics.responseOutputTokens) total=\(metrics.totalTokens) cost=\(costText)"
     }
 }

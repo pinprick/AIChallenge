@@ -3,18 +3,7 @@ import Foundation
 struct BenchmarkRunner {
     private let client: OpenAIClient
 
-    private struct Pricing {
-        let inputUSDPerMillion: Double
-        let outputUSDPerMillion: Double
-    }
-
     private let models: [OpenAIModel] = [.gpt5Nano, .gpt5Mini, .gpt52]
-
-    private let pricingByModel: [OpenAIModel: Pricing] = [
-        .gpt52: Pricing(inputUSDPerMillion: 1.75, outputUSDPerMillion: 14.0),
-        .gpt5Mini: Pricing(inputUSDPerMillion: 0.25, outputUSDPerMillion: 2.0),
-        .gpt5Nano: Pricing(inputUSDPerMillion: 0.05, outputUSDPerMillion: 0.40)
-    ]
 
     init(client: OpenAIClient = OpenAIClient()) {
         self.client = client
@@ -36,7 +25,7 @@ struct BenchmarkRunner {
                 let totalTokens = inputTokens + outputTokens
                 let seconds = Double(end - start) / 1_000_000_000.0
                 let tokensPerSecond = seconds > 0 ? Double(outputTokens) / seconds : 0
-                let costUSD = calculateCost(model: model, inputTokens: inputTokens, outputTokens: outputTokens)
+                let costUSD = calculateCost(model: model, inputTokens: inputTokens, outputTokens: outputTokens) ?? 0
 
                 print("📊 Benchmark model=\(model.rawValue) latency_ms=\(latencyMs) input=\(inputTokens) output=\(outputTokens) total=\(totalTokens) cost_usd=\(costUSD)")
 
@@ -76,12 +65,8 @@ struct BenchmarkRunner {
         return results
     }
 
-    private func calculateCost(model: OpenAIModel, inputTokens: Int, outputTokens: Int) -> Double {
-        guard let pricing = pricingByModel[model] else { return 0 }
-
-        let inputCost = (Double(inputTokens) / 1_000_000.0) * pricing.inputUSDPerMillion
-        let outputCost = (Double(outputTokens) / 1_000_000.0) * pricing.outputUSDPerMillion
-        return inputCost + outputCost
+    private func calculateCost(model: OpenAIModel, inputTokens: Int, outputTokens: Int) -> Double? {
+        ModelCatalog.cost(inputTokens: inputTokens, outputTokens: outputTokens, modelName: model.rawValue)?.total
     }
 
     private func benchmarkErrorMessage(_ error: Error) -> String {

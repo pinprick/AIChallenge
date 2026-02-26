@@ -15,6 +15,9 @@ struct SettingsView: View {
 
     @State private var instructionPreset: AppSettings.InstructionPreset = .none
     @AppStorage("app_temperature") private var temperature: Double = 0.7
+    @State private var tokenCounterMode: AppSettings.TokenCounterModeSetting = .remotePreflight
+    @State private var overflowSendMode: AppSettings.OverflowSendModeSetting = .blockBeforeSend
+    @State private var verboseLogging: Bool = false
 
     private let keychain: KeychainManaging = KeychainManager()
 
@@ -121,6 +124,27 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(header: Text("Token counting")) {
+                Picker("Counter", selection: $tokenCounterMode) {
+                    Text("Remote preflight").tag(AppSettings.TokenCounterModeSetting.remotePreflight)
+                    Text("Local estimate").tag(AppSettings.TokenCounterModeSetting.localEstimate)
+                }
+                .pickerStyle(.segmented)
+
+                Picker("Overflow handling", selection: $overflowSendMode) {
+                    Text("Block before send").tag(AppSettings.OverflowSendModeSetting.blockBeforeSend)
+                    Text("Allow send").tag(AppSettings.OverflowSendModeSetting.allowSendToShowBreak)
+                }
+                .pickerStyle(.menu)
+            }
+
+            Section(header: Text("Logging")) {
+                Toggle("Verbose agent logs", isOn: $verboseLogging)
+                Text("When enabled, each LLM turn is printed as a structured multi-line log block.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(header: Text("Temperature")) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -165,6 +189,15 @@ struct SettingsView: View {
         }
         .onChange(of: temperature) { newValue in
             AppSettings.setTemperature(newValue)
+        }
+        .onChange(of: tokenCounterMode) { newValue in
+            AppSettings.setTokenCounterMode(newValue)
+        }
+        .onChange(of: overflowSendMode) { newValue in
+            AppSettings.setOverflowSendMode(newValue)
+        }
+        .onChange(of: verboseLogging) { newValue in
+            AppSettings.setVerboseLogging(newValue)
         }
     }
 
@@ -229,7 +262,10 @@ struct SettingsView: View {
         }
 
         instructionPreset = AppSettings.instructionPreset()
-        
+        tokenCounterMode = AppSettings.tokenCounterMode()
+        overflowSendMode = AppSettings.overflowSendMode()
+        verboseLogging = AppSettings.verboseLogging()
+
         // Temperature
         temperature = AppSettings.temperature()
     }

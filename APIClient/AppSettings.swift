@@ -79,6 +79,16 @@ struct AppSettings {
         }
     }
 
+    enum TokenCounterModeSetting: String {
+        case remotePreflight
+        case localEstimate
+    }
+
+    enum OverflowSendModeSetting: String {
+        case blockBeforeSend
+        case allowSendToShowBreak
+    }
+
     private static let defaults = UserDefaults.standard
 
     private enum Keys {
@@ -87,6 +97,9 @@ struct AppSettings {
         static let stopMarker = "app_stop_marker"
         static let instructionPreset = "llm_instruction_preset"
         static let temperature = "app_temperature"
+        static let tokenCounterMode = "app_token_counter_mode"
+        static let overflowSendMode = "app_overflow_send_mode"
+        static let verboseLogging = "app_verbose_logging"
     }
 
     // MARK: - Output format
@@ -176,6 +189,47 @@ struct AppSettings {
     static func setTemperature(_ temperature: Double) {
         let clamped = temperature.clamped(to: 0.0...2.0)
         defaults.set(clamped, forKey: Keys.temperature)
+    }
+
+    // MARK: - Token counter mode
+
+    static func tokenCounterMode() -> TokenCounterModeSetting {
+        if let raw = defaults.string(forKey: Keys.tokenCounterMode),
+           let value = TokenCounterModeSetting(rawValue: raw) {
+            return value
+        }
+        return .remotePreflight
+    }
+
+    static func setTokenCounterMode(_ mode: TokenCounterModeSetting) {
+        defaults.set(mode.rawValue, forKey: Keys.tokenCounterMode)
+    }
+
+    // MARK: - Overflow send mode
+
+    static func overflowSendMode() -> OverflowSendModeSetting {
+        if let raw = defaults.string(forKey: Keys.overflowSendMode),
+           let value = OverflowSendModeSetting(rawValue: raw) {
+            return value
+        }
+        return .blockBeforeSend
+    }
+
+    static func setOverflowSendMode(_ mode: OverflowSendModeSetting) {
+        defaults.set(mode.rawValue, forKey: Keys.overflowSendMode)
+    }
+
+    // MARK: - Logging
+
+    static func verboseLogging() -> Bool {
+        if defaults.object(forKey: Keys.verboseLogging) == nil {
+            return false
+        }
+        return defaults.bool(forKey: Keys.verboseLogging)
+    }
+
+    static func setVerboseLogging(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Keys.verboseLogging)
     }
 }
 
