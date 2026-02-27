@@ -73,6 +73,33 @@ struct ChatDetailView: View {
         .padding()
         .navigationTitle(chatTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    ChatPromptHistoryView(
+                        chatId: chatId,
+                        store: store,
+                        client: client,
+                        keychain: keychain
+                    )
+                } label: {
+                    Text("Prompts")
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    ContextComparisonView(
+                        chatId: chatId,
+                        store: store,
+                        client: client,
+                        keychain: keychain
+                    )
+                } label: {
+                    Text("Compare")
+                }
+            }
+        }
         .onAppear(perform: loadChat)
         .onReceive(NotificationCenter.default.publisher(for: .chatDeleted)) { notification in
             guard let deletedChatID = notification.object as? UUID else { return }

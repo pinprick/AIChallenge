@@ -146,6 +146,15 @@ struct OpenAIClient: OpenAIClientProtocol {
         let temperature: Double?
         let maxOutputTokens: Int?
         let text: TextConfig?
+
+        enum CodingKeys: String, CodingKey {
+            case model
+            case input
+            case instructions
+            case temperature
+            case maxOutputTokens = "max_output_tokens"
+            case text
+        }
     }
 
     private struct InputTokensRequest: Encodable {

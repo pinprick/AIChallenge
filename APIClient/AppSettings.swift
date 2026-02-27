@@ -100,6 +100,11 @@ struct AppSettings {
         static let tokenCounterMode = "app_token_counter_mode"
         static let overflowSendMode = "app_overflow_send_mode"
         static let verboseLogging = "app_verbose_logging"
+        static let contextCompressionEnabled = "app_context_compression_enabled"
+        static let keepLastN = "app_keep_last_n"
+        static let summarizeChunkSize = "app_summarize_chunk_size"
+        static let summaryModel = "app_summary_model"
+        static let summaryMaxTokens = "app_summary_max_tokens"
     }
 
     // MARK: - Output format
@@ -230,6 +235,66 @@ struct AppSettings {
 
     static func setVerboseLogging(_ enabled: Bool) {
         defaults.set(enabled, forKey: Keys.verboseLogging)
+    }
+
+    // MARK: - Context compression
+
+    static func contextCompressionEnabled() -> Bool {
+        if defaults.object(forKey: Keys.contextCompressionEnabled) == nil {
+            return true
+        }
+        return defaults.bool(forKey: Keys.contextCompressionEnabled)
+    }
+
+    static func setContextCompressionEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Keys.contextCompressionEnabled)
+    }
+
+    static func keepLastN() -> Int {
+        let value = defaults.integer(forKey: Keys.keepLastN)
+        if defaults.object(forKey: Keys.keepLastN) == nil {
+            return 14
+        }
+        return max(1, value)
+    }
+
+    static func setKeepLastN(_ value: Int) {
+        defaults.set(max(1, value), forKey: Keys.keepLastN)
+    }
+
+    static func summarizeChunkSize() -> Int {
+        let value = defaults.integer(forKey: Keys.summarizeChunkSize)
+        if defaults.object(forKey: Keys.summarizeChunkSize) == nil {
+            return 10
+        }
+        return max(1, value)
+    }
+
+    static func setSummarizeChunkSize(_ value: Int) {
+        defaults.set(max(1, value), forKey: Keys.summarizeChunkSize)
+    }
+
+    static func summaryModel() -> String {
+        if let raw = defaults.string(forKey: Keys.summaryModel), !raw.isEmpty {
+            return raw
+        }
+        return OpenAIModel.gpt41Mini.rawValue
+    }
+
+    static func setSummaryModel(_ model: String) {
+        defaults.set(model, forKey: Keys.summaryModel)
+    }
+
+    static func summaryMaxTokens() -> Int {
+        let value = defaults.integer(forKey: Keys.summaryMaxTokens)
+        if defaults.object(forKey: Keys.summaryMaxTokens) == nil {
+            return 500
+        }
+        return max(64, value)
+    }
+
+    static func setSummaryMaxTokens(_ value: Int) {
+        defaults.set(max(64, value), forKey: Keys.summaryMaxTokens)
     }
 }
 

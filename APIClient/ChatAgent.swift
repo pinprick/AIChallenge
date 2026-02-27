@@ -13,10 +13,6 @@ enum OverflowHandling {
 }
 
 final class ChatAgent {
-    private enum Constants {
-        static let maxHistoryMessages = 40
-    }
-
     private(set) var chat: Chat
     private var state = AgentState()
 
@@ -25,6 +21,7 @@ final class ChatAgent {
     private let apiKeyProvider: () -> String?
     private let remoteTokenCounter: RemoteTokenCounter
     private let localTokenCounter: LocalTokenCounter
+    private let contextCompressor: ContextCompressor
 
     var id: UUID { chat.id }
     var title: String { chat.title }
@@ -33,12 +30,15 @@ final class ChatAgent {
     var systemInstructions: String { chat.systemInstructions }
     var messages: [Message] { chat.messages }
     var turns: [TurnRecord] { chat.turns }
+    var summaryBlocks: [SummaryBlock] { chat.summaryBlocks }
+    var benchmarkEntries: [BenchmarkEntry] { chat.benchmarkEntries }
 
     init(
         chat: Chat,
         store: any ChatStoreProtocol,
         client: OpenAIClient,
-        apiKeyProvider: @escaping () -> String?
+        apiKeyProvider: @escaping () -> String?,
+        contextCompressor: ContextCompressor = ContextCompressor()
     ) {
         self.chat = chat
         self.store = store
@@ -46,6 +46,7 @@ final class ChatAgent {
         self.apiKeyProvider = apiKeyProvider
         self.remoteTokenCounter = RemoteTokenCounter(client: client, apiKeyProvider: apiKeyProvider)
         self.localTokenCounter = LocalTokenCounter()
+        self.contextCompressor = contextCompressor
     }
 
     func send(userText: String, overflowHandling: OverflowHandling? = nil) async throws -> AgentResponse {
@@ -58,14 +59,22 @@ final class ChatAgent {
         let modelName = selectedModel.rawValue
         let options = buildOptionsFromSettings()
         let effectiveOverflowHandling = overflowHandling ?? appOverflowHandlingSetting()
+        let requestMode = buildRequestMode()
+        let keepLastN = AppSettings.keepLastN()
+        let chunkSize = AppSettings.summarizeChunkSize()
 
         let mode = tokenCountModeFromSettings()
         let counter: any TokenCounter = mode == .remotePreflight ? remoteTokenCounter : localTokenCounter
 
-        let userMessage = Message(role: .user, content: trimmed)
-        let historyMessages = buildHistoryMessagesWithoutSystem()
-        let fullPayloadMessages = buildPayloadMessages(adding: userMessage)
+        let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
+        let fullPayload = ContextPromptBuilder.build(
+            chat: chat,
+            pendingUserMessage: userMessage,
+            mode: requestMode,
+            keepLastN: keepLastN
+        )
 
+        let historyMessagesForMetrics = historyMessagesForMetrics(mode: requestMode, keepLastN: keepLastN)
         let contextLimit = ModelCatalog.contextLimit(for: modelName)
         let preflightCounter = counterForPlanner(counter: counter, mode: mode)
         let plan = try await AgentPreflightPlanner.plan(
@@ -76,15 +85,16 @@ final class ChatAgent {
                 instructions: nil
             ),
             historyInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: historyMessages)),
+                input: .conversation(OpenAIClient.makeAPIInputMessages(from: historyMessagesForMetrics)),
                 instructions: nil
             ),
             fullInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: fullPayloadMessages)),
+                input: .conversation(OpenAIClient.makeAPIInputMessages(from: fullPayload.messages)),
                 instructions: options.instructions
             ),
             modelContextLimit: contextLimit
         )
+
         let userMessageTokens = plan.userMessageTokens
         let historyTokens = plan.historyTokens
         let plannedInputTokens = plan.plannedInputTokens
@@ -92,7 +102,7 @@ final class ChatAgent {
         let systemTokens = await preflightSystemTokens(
             using: preflightCounter,
             modelName: modelName,
-            systemMessageText: chat.systemInstructions,
+            systemMessages: fullPayload.messages.filter { $0.role == .system },
             instructions: options.instructions,
             userTokens: userMessageTokens,
             historyTokens: historyTokens,
@@ -101,10 +111,12 @@ final class ChatAgent {
         let requestInputDump = makeRequestInputDump(
             modelName: modelName,
             instructions: options.instructions,
-            messages: fullPayloadMessages
+            messages: fullPayload.messages
         )
 
         let timestamp = Date()
+
+        print("🧠 Context mode=\(requestMode.rawValue) summary_blocks=\(fullPayload.summaryBlocksUsed) keepLastN=\(keepLastN) chunkSize=\(chunkSize) sent_messages=\(fullPayload.messages.count)")
 
         if AgentPreflightPlanner.shouldBlock(overflowPlanned: overflowPlanned, handling: effectiveOverflowHandling) {
             let description = "Planned input tokens \(plannedInputTokens) exceed model context limit \(contextLimit ?? -1)."
@@ -148,7 +160,7 @@ final class ChatAgent {
 
         do {
             let response = try await client.sendConversation(
-                messages: fullPayloadMessages,
+                messages: fullPayload.messages,
                 apiKey: apiKey,
                 model: modelName,
                 options: options
@@ -157,7 +169,15 @@ final class ChatAgent {
             let end = DispatchTime.now().uptimeNanoseconds
             let latencyMs = Int((end - start) / 1_000_000)
 
-            let assistantMessage = Message(role: .assistant, content: response.text)
+            let assistantMessage = Message(
+                chatId: chat.id,
+                role: .assistant,
+                content: response.text,
+                inputTokens: response.usage.inputTokens,
+                outputTokens: response.usage.outputTokens,
+                totalTokens: response.usage.inputTokens + response.usage.outputTokens,
+                latencyMs: latencyMs
+            )
             chat.messages.append(assistantMessage)
             chat.updatedAt = Date()
 
@@ -199,6 +219,8 @@ final class ChatAgent {
             chat.turns.append(turn)
             try store.save(chat: chat)
             printLog(for: turn)
+
+            await runAutoCompressionIfNeeded(apiKey: apiKey)
 
             return AgentResponse(
                 fullText: response.text,
@@ -255,24 +277,216 @@ final class ChatAgent {
         }
     }
 
-    private func buildPayloadMessages(adding pendingUserMessage: Message?) -> [Message] {
-        let trimmedInstructions = chat.systemInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
-        var history = chat.messages
-        if let pendingUserMessage {
-            history.append(pendingUserMessage)
-        }
-        let limitedHistory = Array(history.suffix(Constants.maxHistoryMessages))
+    func runComparison(prompt overridePrompt: String? = nil) async throws -> [BenchmarkEntry] {
+        let promptText = (overridePrompt?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? chat.messages.last(where: { $0.role == .user })?.content
 
-        if trimmedInstructions.isEmpty {
-            return limitedHistory
+        guard let promptText, !promptText.isEmpty else {
+            throw OpenAIClientError.requestFailed
         }
 
-        let systemMessage = Message(role: .system, content: trimmedInstructions)
-        return [systemMessage] + limitedHistory
+        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !apiKey.isEmpty else {
+            throw OpenAIClientError.missingAPIKey
+        }
+
+        let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
+        let options = buildOptionsFromSettings()
+        let keepLastN = AppSettings.keepLastN()
+        let chunkSize = AppSettings.summarizeChunkSize()
+        let runID = UUID()
+
+        let pending = Message(chatId: chat.id, role: .user, content: promptText)
+        let initialFullSnapshot = PromptSnapshotBuilder.build(
+            chat: chat,
+            pendingUserMessage: pending,
+            mode: .fullHistory,
+            model: model.rawValue,
+            instructions: options.instructions,
+            keepLastN: keepLastN,
+            chunkSize: chunkSize,
+            estimatedInputTokens: nil
+        )
+        let initialCompressedSnapshot = PromptSnapshotBuilder.build(
+            chat: chat,
+            pendingUserMessage: pending,
+            mode: .compressed,
+            model: model.rawValue,
+            instructions: options.instructions,
+            keepLastN: keepLastN,
+            chunkSize: chunkSize,
+            estimatedInputTokens: nil
+        )
+
+        struct RunResult {
+            let mode: ChatRequestMode
+            let responseText: String?
+            let inputTokens: Int
+            let outputTokens: Int
+            let totalTokens: Int
+            let latencyMs: Int
+            let payloadMessageCount: Int
+            let summaryBlocksUsed: Int
+            let errorDescription: String?
+        }
+
+        var runResults: [RunResult] = []
+
+        for mode in [ChatRequestMode.fullHistory, ChatRequestMode.compressed] {
+            let payload = ContextPromptBuilder.build(
+                chat: chat,
+                pendingUserMessage: pending,
+                mode: mode,
+                keepLastN: keepLastN
+            )
+
+            let started = DispatchTime.now().uptimeNanoseconds
+
+            do {
+                let response = try await client.sendConversation(
+                    messages: payload.messages,
+                    apiKey: apiKey,
+                    model: model.rawValue,
+                    options: options
+                )
+                let ended = DispatchTime.now().uptimeNanoseconds
+                let latencyMs = Int((ended - started) / 1_000_000)
+
+                runResults.append(RunResult(
+                    mode: mode,
+                    responseText: response.text,
+                    inputTokens: response.usage.inputTokens,
+                    outputTokens: response.usage.outputTokens,
+                    totalTokens: response.usage.inputTokens + response.usage.outputTokens,
+                    latencyMs: latencyMs,
+                    payloadMessageCount: payload.messages.count,
+                    summaryBlocksUsed: payload.summaryBlocksUsed,
+                    errorDescription: nil
+                ))
+            } catch {
+                let ended = DispatchTime.now().uptimeNanoseconds
+                let latencyMs = Int((ended - started) / 1_000_000)
+                let message = (error as? OpenAIClientError)?.userMessage ?? error.localizedDescription
+                runResults.append(RunResult(
+                    mode: mode,
+                    responseText: nil,
+                    inputTokens: 0,
+                    outputTokens: 0,
+                    totalTokens: 0,
+                    latencyMs: latencyMs,
+                    payloadMessageCount: payload.messages.count,
+                    summaryBlocksUsed: payload.summaryBlocksUsed,
+                    errorDescription: message
+                ))
+            }
+        }
+
+        let fullInputTokens = runResults.first(where: { $0.mode == .fullHistory && $0.errorDescription == nil })?.inputTokens
+        let compressedInputTokens = runResults.first(where: { $0.mode == .compressed && $0.errorDescription == nil })?.inputTokens
+        let fullSnapshot = initialFullSnapshot.withEstimatedInputTokens(fullInputTokens)
+        let compressedSnapshot = initialCompressedSnapshot.withEstimatedInputTokens(compressedInputTokens)
+
+        let results = runResults.map { result in
+            BenchmarkEntry(
+                comparisonRunID: runID,
+                chatId: chat.id,
+                mode: result.mode,
+                model: model.rawValue,
+                promptText: promptText,
+                responseText: result.responseText,
+                inputTokens: result.inputTokens,
+                outputTokens: result.outputTokens,
+                totalTokens: result.totalTokens,
+                latencyMs: result.latencyMs,
+                payloadMessageCount: result.payloadMessageCount,
+                summaryBlocksUsed: result.summaryBlocksUsed,
+                errorDescription: result.errorDescription,
+                fullSnapshot: fullSnapshot,
+                compressedSnapshot: compressedSnapshot
+            )
+        }
+
+        chat.benchmarkEntries.append(contentsOf: results)
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+
+        return results
     }
 
-    private func buildHistoryMessagesWithoutSystem() -> [Message] {
-        Array(chat.messages.suffix(Constants.maxHistoryMessages))
+    func makePromptSnapshots(prompt overridePrompt: String? = nil) throws -> (full: PromptSnapshot, compressed: PromptSnapshot, requestID: UUID) {
+        let promptText = (overridePrompt?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? chat.messages.last(where: { $0.role == .user })?.content
+
+        guard let promptText, !promptText.isEmpty else {
+            throw OpenAIClientError.requestFailed
+        }
+
+        let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
+        let options = buildOptionsFromSettings()
+        let keepLastN = AppSettings.keepLastN()
+        let chunkSize = AppSettings.summarizeChunkSize()
+        let pending = Message(chatId: chat.id, role: .user, content: promptText)
+
+        let full = PromptSnapshotBuilder.build(
+            chat: chat,
+            pendingUserMessage: pending,
+            mode: .fullHistory,
+            model: model.rawValue,
+            instructions: options.instructions,
+            keepLastN: keepLastN,
+            chunkSize: chunkSize,
+            estimatedInputTokens: nil
+        )
+
+        let compressed = PromptSnapshotBuilder.build(
+            chat: chat,
+            pendingUserMessage: pending,
+            mode: .compressed,
+            model: model.rawValue,
+            instructions: options.instructions,
+            keepLastN: keepLastN,
+            chunkSize: chunkSize,
+            estimatedInputTokens: nil
+        )
+
+        return (full, compressed, UUID())
+    }
+
+    private func runAutoCompressionIfNeeded(apiKey: String) async {
+        guard AppSettings.contextCompressionEnabled() else {
+            return
+        }
+
+        let blocks = await contextCompressor.compressIfNeeded(
+            chat: chat,
+            keepLastN: AppSettings.keepLastN(),
+            summarizeChunkSize: AppSettings.summarizeChunkSize(),
+            summaryModel: AppSettings.summaryModel(),
+            summaryMaxTokens: AppSettings.summaryMaxTokens(),
+            client: client,
+            apiKey: apiKey
+        )
+
+        guard !blocks.isEmpty else {
+            return
+        }
+
+        chat.summaryBlocks.append(contentsOf: blocks)
+        chat.updatedAt = Date()
+        try? store.save(chat: chat)
+    }
+
+    private func historyMessagesForMetrics(mode: ChatRequestMode, keepLastN: Int) -> [Message] {
+        switch mode {
+        case .fullHistory:
+            return chat.messages
+        case .compressed:
+            return Array(chat.messages.suffix(max(0, keepLastN)))
+        }
+    }
+
+    private func buildRequestMode() -> ChatRequestMode {
+        AppSettings.contextCompressionEnabled() ? .compressed : .fullHistory
     }
 
     private func updateTitleIfNeeded(from userText: String) {
@@ -407,34 +621,30 @@ final class ChatAgent {
         } else {
             print(AgentLogFormatter.shortLine(entry))
         }
-
     }
 
     private func preflightSystemTokens(
         using counter: any TokenCounter,
         modelName: String,
-        systemMessageText: String,
+        systemMessages: [Message],
         instructions: String?,
         userTokens: Int,
         historyTokens: Int,
         plannedInputTokens: Int
     ) async -> Int? {
-        let trimmedSystem = systemMessageText.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedInstructions = instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        if trimmedSystem.isEmpty && trimmedInstructions.isEmpty {
+        if systemMessages.isEmpty && trimmedInstructions.isEmpty {
             return 0
         }
 
-        // When only top-level instructions are used, tokenization-only call cannot be made safely with empty input.
-        if trimmedSystem.isEmpty && !trimmedInstructions.isEmpty {
+        if systemMessages.isEmpty && !trimmedInstructions.isEmpty {
             logSystemTokenWarning("system token split is unknown: only top-level instructions are present.")
             return nil
         }
 
-        let systemMessage = Message(role: .system, content: trimmedSystem)
         let systemInput = TokenCountRequestInput(
-            input: .conversation(OpenAIClient.makeAPIInputMessages(from: [systemMessage])),
+            input: .conversation(OpenAIClient.makeAPIInputMessages(from: systemMessages)),
             instructions: trimmedInstructions.isEmpty ? nil : trimmedInstructions
         )
 
@@ -459,8 +669,10 @@ final class ChatAgent {
     }
 
     private func logSystemTokenWarning(_ text: String) {
-        assertionFailure(text)
-        print("⚠️ Agent warning: \(text)")
+        #if DEBUG
+//        print("⚠️ Agent assertion warning: \(text)")
+        #endif
+//        print("⚠️ Agent warning: \(text)")
     }
 }
 

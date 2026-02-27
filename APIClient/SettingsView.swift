@@ -18,6 +18,11 @@ struct SettingsView: View {
     @State private var tokenCounterMode: AppSettings.TokenCounterModeSetting = .remotePreflight
     @State private var overflowSendMode: AppSettings.OverflowSendModeSetting = .blockBeforeSend
     @State private var verboseLogging: Bool = false
+    @State private var contextCompressionEnabled: Bool = true
+    @State private var keepLastN: Int = 14
+    @State private var summarizeChunkSize: Int = 10
+    @State private var summaryModelRaw: String = OpenAIModel.gpt41Mini.rawValue
+    @State private var summaryMaxTokens: Double = 500
 
     private let keychain: KeychainManaging = KeychainManager()
 
@@ -145,6 +150,39 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(header: Text("Context Compression")) {
+                Toggle("Enable Compression", isOn: $contextCompressionEnabled)
+
+                Stepper(value: $keepLastN, in: 1...100) {
+                    Text("Keep last N messages: \(keepLastN)")
+                }
+                .disabled(!contextCompressionEnabled)
+
+                Stepper(value: $summarizeChunkSize, in: 1...50) {
+                    Text("Summarize chunk size K: \(summarizeChunkSize)")
+                }
+                .disabled(!contextCompressionEnabled)
+
+                Picker("Summary model", selection: $summaryModelRaw) {
+                    ForEach(OpenAIModel.allCases) { model in
+                        Text(model.displayName).tag(model.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(!contextCompressionEnabled)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Summary max tokens")
+                        Spacer()
+                        Text("\(Int(summaryMaxTokens))")
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $summaryMaxTokens, in: 400...800, step: 10)
+                        .disabled(!contextCompressionEnabled)
+                }
+            }
+
             Section(header: Text("Temperature")) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -198,6 +236,21 @@ struct SettingsView: View {
         }
         .onChange(of: verboseLogging) { newValue in
             AppSettings.setVerboseLogging(newValue)
+        }
+        .onChange(of: contextCompressionEnabled) { newValue in
+            AppSettings.setContextCompressionEnabled(newValue)
+        }
+        .onChange(of: keepLastN) { newValue in
+            AppSettings.setKeepLastN(newValue)
+        }
+        .onChange(of: summarizeChunkSize) { newValue in
+            AppSettings.setSummarizeChunkSize(newValue)
+        }
+        .onChange(of: summaryModelRaw) { newValue in
+            AppSettings.setSummaryModel(newValue)
+        }
+        .onChange(of: summaryMaxTokens) { newValue in
+            AppSettings.setSummaryMaxTokens(Int(newValue))
         }
     }
 
@@ -265,6 +318,11 @@ struct SettingsView: View {
         tokenCounterMode = AppSettings.tokenCounterMode()
         overflowSendMode = AppSettings.overflowSendMode()
         verboseLogging = AppSettings.verboseLogging()
+        contextCompressionEnabled = AppSettings.contextCompressionEnabled()
+        keepLastN = AppSettings.keepLastN()
+        summarizeChunkSize = AppSettings.summarizeChunkSize()
+        summaryModelRaw = AppSettings.summaryModel()
+        summaryMaxTokens = Double(AppSettings.summaryMaxTokens())
 
         // Temperature
         temperature = AppSettings.temperature()
