@@ -75,6 +75,7 @@ struct BranchingControlView: View {
     @State private var checkpoints: [(UUID, UUID)] = []
     @State private var errorMessage: String?
     @State private var branchName: String = ""
+    @State private var selectedCheckpointID: UUID?
 
     var body: some View {
         List {
@@ -82,14 +83,31 @@ struct BranchingControlView: View {
                 Button("Create checkpoint") {
                     createCheckpoint()
                 }
+                .buttonStyle(.borderedProminent)
 
-                HStack {
-                    TextField("New branch name", text: $branchName)
-                    Button("Create from latest") {
-                        createBranchFromLatestCheckpoint()
+                TextField("New branch name (optional)", text: $branchName)
+
+                if checkpoints.isEmpty {
+                    Text("No checkpoints yet. Create one first.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Checkpoint", selection: Binding(
+                        get: { selectedCheckpointID ?? checkpoints.last?.0 ?? UUID() },
+                        set: { selectedCheckpointID = $0 }
+                    )) {
+                        ForEach(checkpoints, id: \.0) { checkpoint in
+                            Text(shortCheckpointTitle(checkpoint.0)).tag(checkpoint.0)
+                        }
                     }
-                    .disabled(branchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || checkpoints.isEmpty)
+                    .pickerStyle(.menu)
                 }
+
+                Button("Create branch from checkpoint") {
+                    createBranchFromSelectedCheckpoint()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(checkpoints.isEmpty)
             }
 
             Section("Branches") {
@@ -116,6 +134,11 @@ struct BranchingControlView: View {
                                 }
                             }
                         }
+                    }
+                    if branches.count < 2 {
+                        Text("Switch is available after you create at least one additional branch.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
@@ -161,6 +184,7 @@ struct BranchingControlView: View {
             agent = loaded
             branches = loaded.branches
             checkpoints = loaded.listCheckpoints()
+            selectedCheckpointID = checkpoints.last?.0
         } catch {
             errorMessage = "Failed to load branches."
         }
@@ -172,19 +196,25 @@ struct BranchingControlView: View {
             _ = try agent.createCheckpoint()
             branches = agent.branches
             checkpoints = agent.listCheckpoints()
+            selectedCheckpointID = checkpoints.last?.0
         } catch {
             errorMessage = "Failed to create checkpoint."
         }
     }
 
-    private func createBranchFromLatestCheckpoint() {
-        guard let agent, let checkpoint = checkpoints.last?.0 else { return }
+    private func createBranchFromSelectedCheckpoint() {
+        guard let agent else { return }
+        let checkpoint = selectedCheckpointID ?? checkpoints.last?.0
+        guard let checkpoint else { return }
         do {
-            let name = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedName = branchName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = "Branch \(agent.branches.count + 1)"
+            let name = trimmedName.isEmpty ? fallbackName : trimmedName
             _ = try agent.createBranchFromCheckpoint(checkpointId: checkpoint, name: name)
             branchName = ""
             branches = agent.branches
             checkpoints = agent.listCheckpoints()
+            selectedCheckpointID = checkpoints.last?.0
         } catch {
             errorMessage = "Failed to create branch."
         }
@@ -196,9 +226,14 @@ struct BranchingControlView: View {
             _ = try agent.switchBranch(branchId)
             branches = agent.branches
             checkpoints = agent.listCheckpoints()
+            selectedCheckpointID = checkpoints.last?.0
         } catch {
             errorMessage = "Failed to switch branch."
         }
+    }
+
+    private func shortCheckpointTitle(_ id: UUID) -> String {
+        "Checkpoint \(id.uuidString.prefix(8))"
     }
 }
 
