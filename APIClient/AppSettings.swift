@@ -105,6 +105,8 @@ struct AppSettings {
         static let summarizeChunkSize = "app_summarize_chunk_size"
         static let summaryModel = "app_summary_model"
         static let summaryMaxTokens = "app_summary_max_tokens"
+        static let contextStrategyKind = "app_context_strategy_kind"
+        static let contextWindowSize = "app_context_window_size"
     }
 
     // MARK: - Output format
@@ -295,6 +297,32 @@ struct AppSettings {
 
     static func setSummaryMaxTokens(_ value: Int) {
         defaults.set(max(64, value), forKey: Keys.summaryMaxTokens)
+    }
+
+    // MARK: - Context strategy
+
+    static func contextStrategyKind() -> ContextStrategyKind {
+        if let raw = defaults.string(forKey: Keys.contextStrategyKind),
+           let value = ContextStrategyKind(rawValue: raw) {
+            return value
+        }
+        return .slidingWindow
+    }
+
+    static func setContextStrategyKind(_ kind: ContextStrategyKind) {
+        defaults.set(kind.rawValue, forKey: Keys.contextStrategyKind)
+    }
+
+    static func contextWindowSize() -> Int {
+        let value = defaults.integer(forKey: Keys.contextWindowSize)
+        if defaults.object(forKey: Keys.contextWindowSize) == nil {
+            return 14
+        }
+        return max(6, min(30, value))
+    }
+
+    static func setContextWindowSize(_ value: Int) {
+        defaults.set(max(6, min(30, value)), forKey: Keys.contextWindowSize)
     }
 }
 

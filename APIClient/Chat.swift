@@ -7,6 +7,8 @@ struct Chat: Codable, Identifiable {
     var turns: [TurnRecord]
     var summaryBlocks: [SummaryBlock]
     var benchmarkEntries: [BenchmarkEntry]
+    var factsMemory: FactsMemory?
+    var branchState: BranchConversationState?
     var systemInstructions: String
     let createdAt: Date
     var updatedAt: Date
@@ -18,6 +20,8 @@ struct Chat: Codable, Identifiable {
         turns: [TurnRecord] = [],
         summaryBlocks: [SummaryBlock] = [],
         benchmarkEntries: [BenchmarkEntry] = [],
+        factsMemory: FactsMemory? = nil,
+        branchState: BranchConversationState? = nil,
         systemInstructions: String = "",
         createdAt: Date = Date(),
         updatedAt: Date = Date()
@@ -28,6 +32,8 @@ struct Chat: Codable, Identifiable {
         self.turns = turns
         self.summaryBlocks = summaryBlocks
         self.benchmarkEntries = benchmarkEntries
+        self.factsMemory = factsMemory
+        self.branchState = branchState
         self.systemInstructions = systemInstructions
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -40,6 +46,8 @@ struct Chat: Codable, Identifiable {
         case turns
         case summaryBlocks
         case benchmarkEntries
+        case factsMemory
+        case branchState
         case systemInstructions
         case createdAt
         case updatedAt
@@ -54,6 +62,8 @@ struct Chat: Codable, Identifiable {
         turns = try container.decodeIfPresent([TurnRecord].self, forKey: .turns) ?? []
         summaryBlocks = try container.decodeIfPresent([SummaryBlock].self, forKey: .summaryBlocks) ?? []
         benchmarkEntries = try container.decodeIfPresent([BenchmarkEntry].self, forKey: .benchmarkEntries) ?? []
+        factsMemory = try container.decodeIfPresent(FactsMemory.self, forKey: .factsMemory)
+        branchState = try container.decodeIfPresent(BranchConversationState.self, forKey: .branchState)
         systemInstructions = try container.decode(String.self, forKey: .systemInstructions)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)

@@ -99,6 +99,45 @@ struct ChatDetailView: View {
                     Text("Compare")
                 }
             }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    FactsMemoryView(
+                        chatId: chatId,
+                        store: store,
+                        client: client,
+                        keychain: keychain
+                    )
+                } label: {
+                    Text("Facts")
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    BranchingControlView(
+                        chatId: chatId,
+                        store: store,
+                        client: client,
+                        keychain: keychain
+                    )
+                } label: {
+                    Text("Branches")
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    StrategyBenchmarkView(
+                        chatId: chatId,
+                        store: store,
+                        client: client,
+                        keychain: keychain
+                    )
+                } label: {
+                    Text("Strategies")
+                }
+            }
         }
         .onAppear(perform: loadChat)
         .onReceive(NotificationCenter.default.publisher(for: .chatDeleted)) { notification in

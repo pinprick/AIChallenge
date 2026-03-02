@@ -23,6 +23,8 @@ struct SettingsView: View {
     @State private var summarizeChunkSize: Int = 10
     @State private var summaryModelRaw: String = OpenAIModel.gpt41Mini.rawValue
     @State private var summaryMaxTokens: Double = 500
+    @State private var contextStrategyKind: ContextStrategyKind = .slidingWindow
+    @State private var contextWindowSize: Int = 14
 
     private let keychain: KeychainManaging = KeychainManager()
 
@@ -183,6 +185,23 @@ struct SettingsView: View {
                 }
             }
 
+            Section(header: Text("Context Strategy")) {
+                Picker("Strategy", selection: $contextStrategyKind) {
+                    ForEach(ContextStrategyKind.allCases) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Stepper(value: $contextWindowSize, in: 6...30) {
+                    Text("Window N: \(contextWindowSize)")
+                }
+
+                Text("Used by Sliding/Facts/Branching when selecting recent messages for request context.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(header: Text("Temperature")) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -251,6 +270,12 @@ struct SettingsView: View {
         }
         .onChange(of: summaryMaxTokens) { newValue in
             AppSettings.setSummaryMaxTokens(Int(newValue))
+        }
+        .onChange(of: contextStrategyKind) { newValue in
+            AppSettings.setContextStrategyKind(newValue)
+        }
+        .onChange(of: contextWindowSize) { newValue in
+            AppSettings.setContextWindowSize(newValue)
         }
     }
 
@@ -323,6 +348,8 @@ struct SettingsView: View {
         summarizeChunkSize = AppSettings.summarizeChunkSize()
         summaryModelRaw = AppSettings.summaryModel()
         summaryMaxTokens = Double(AppSettings.summaryMaxTokens())
+        contextStrategyKind = AppSettings.contextStrategyKind()
+        contextWindowSize = AppSettings.contextWindowSize()
 
         // Temperature
         temperature = AppSettings.temperature()

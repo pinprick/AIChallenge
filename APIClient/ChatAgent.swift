@@ -32,6 +32,9 @@ final class ChatAgent {
     var turns: [TurnRecord] { chat.turns }
     var summaryBlocks: [SummaryBlock] { chat.summaryBlocks }
     var benchmarkEntries: [BenchmarkEntry] { chat.benchmarkEntries }
+    var factsMemory: FactsMemory? { chat.factsMemory }
+    var currentBranchId: UUID? { chat.branchState?.currentBranchId }
+    var branches: [BranchState] { chat.branchSummaries() }
 
     init(
         chat: Chat,
@@ -49,7 +52,12 @@ final class ChatAgent {
         self.contextCompressor = contextCompressor
     }
 
-    func send(userText: String, overflowHandling: OverflowHandling? = nil) async throws -> AgentResponse {
+    func send(
+        userText: String,
+        overflowHandling: OverflowHandling? = nil,
+        strategyOverride: ContextStrategyKind? = nil,
+        windowSizeOverride: Int? = nil
+    ) async throws -> AgentResponse {
         let trimmed = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw OpenAIClientError.requestFailed
@@ -59,22 +67,35 @@ final class ChatAgent {
         let modelName = selectedModel.rawValue
         let options = buildOptionsFromSettings()
         let effectiveOverflowHandling = overflowHandling ?? appOverflowHandlingSetting()
-        let requestMode = buildRequestMode()
-        let keepLastN = AppSettings.keepLastN()
-        let chunkSize = AppSettings.summarizeChunkSize()
+        let strategyKind = strategyOverride ?? AppSettings.contextStrategyKind()
+        let windowSize = max(6, min(30, windowSizeOverride ?? AppSettings.contextWindowSize()))
+        let strategy = ContextStrategyFactory.make(kind: strategyKind)
 
         let mode = tokenCountModeFromSettings()
         let counter: any TokenCounter = mode == .remotePreflight ? remoteTokenCounter : localTokenCounter
 
         let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
-        let fullPayload = ContextPromptBuilder.build(
-            chat: chat,
-            pendingUserMessage: userMessage,
-            mode: requestMode,
-            keepLastN: keepLastN
-        )
+        let historyBuilt = strategy.buildContext(conversation: chat, windowSize: windowSize)
+        let historyMessagesForMetrics = requestMessages(systemParts: historyBuilt.systemParts, payloadMessages: historyBuilt.messages)
 
-        let historyMessagesForMetrics = historyMessagesForMetrics(mode: requestMode, keepLastN: keepLastN)
+        var workingChat = chat
+        workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
+
+        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !apiKey.isEmpty else {
+            throw OpenAIClientError.missingAPIKey
+        }
+
+        await strategy.onUserMessage(
+            message: userMessage,
+            conversation: &workingChat,
+            client: client,
+            apiKey: apiKey,
+            options: options
+        )
+        let fullBuilt = strategy.buildContext(conversation: workingChat, windowSize: windowSize)
+        let requestMessagesForSend = requestMessages(systemParts: fullBuilt.systemParts, payloadMessages: fullBuilt.messages)
+
         let contextLimit = ModelCatalog.contextLimit(for: modelName)
         let preflightCounter = counterForPlanner(counter: counter, mode: mode)
         let plan = try await AgentPreflightPlanner.plan(
@@ -89,7 +110,7 @@ final class ChatAgent {
                 instructions: nil
             ),
             fullInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: fullPayload.messages)),
+                input: .conversation(OpenAIClient.makeAPIInputMessages(from: requestMessagesForSend)),
                 instructions: options.instructions
             ),
             modelContextLimit: contextLimit
@@ -102,7 +123,7 @@ final class ChatAgent {
         let systemTokens = await preflightSystemTokens(
             using: preflightCounter,
             modelName: modelName,
-            systemMessages: fullPayload.messages.filter { $0.role == .system },
+            systemMessages: requestMessagesForSend.filter { $0.role == .system },
             instructions: options.instructions,
             userTokens: userMessageTokens,
             historyTokens: historyTokens,
@@ -111,12 +132,13 @@ final class ChatAgent {
         let requestInputDump = makeRequestInputDump(
             modelName: modelName,
             instructions: options.instructions,
-            messages: fullPayload.messages
+            messages: requestMessagesForSend
         )
 
         let timestamp = Date()
 
-        print("🧠 Context mode=\(requestMode.rawValue) summary_blocks=\(fullPayload.summaryBlocksUsed) keepLastN=\(keepLastN) chunkSize=\(chunkSize) sent_messages=\(fullPayload.messages.count)")
+        print("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
+        print("🧠 prompt_before_send=\n\(requestInputDump)")
 
         if AgentPreflightPlanner.shouldBlock(overflowPlanned: overflowPlanned, handling: effectiveOverflowHandling) {
             let description = "Planned input tokens \(plannedInputTokens) exceed model context limit \(contextLimit ?? -1)."
@@ -146,12 +168,7 @@ final class ChatAgent {
             throw OpenAIClientError.apiError("Context limit exceeded before send: \(plannedInputTokens)/\(contextLimit ?? -1)")
         }
 
-        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !apiKey.isEmpty else {
-            throw OpenAIClientError.missingAPIKey
-        }
-
-        chat.messages.append(userMessage)
+        chat = workingChat
         updateTitleIfNeeded(from: trimmed)
         chat.updatedAt = Date()
         try store.save(chat: chat)
@@ -160,7 +177,7 @@ final class ChatAgent {
 
         do {
             let response = try await client.sendConversation(
-                messages: fullPayload.messages,
+                messages: requestMessagesForSend,
                 apiKey: apiKey,
                 model: modelName,
                 options: options
@@ -178,7 +195,7 @@ final class ChatAgent {
                 totalTokens: response.usage.inputTokens + response.usage.outputTokens,
                 latencyMs: latencyMs
             )
-            chat.messages.append(assistantMessage)
+            chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
             chat.updatedAt = Date()
 
             let costs = ModelCatalog.cost(
@@ -219,8 +236,6 @@ final class ChatAgent {
             chat.turns.append(turn)
             try store.save(chat: chat)
             printLog(for: turn)
-
-            await runAutoCompressionIfNeeded(apiKey: apiKey)
 
             return AgentResponse(
                 fullText: response.text,
@@ -452,6 +467,105 @@ final class ChatAgent {
         return (full, compressed, UUID())
     }
 
+    func factsList() -> [(String, String)] {
+        let facts = chat.factsMemory?.facts ?? [:]
+        return facts.keys.sorted().map { ($0, facts[$0] ?? "") }
+    }
+
+    func initializeBranchingIfNeeded() throws {
+        chat.ensureBranchStateInitialized()
+        chat.messages = chat.currentBranchMessages()
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
+    func createCheckpoint() throws -> UUID? {
+        chat.ensureBranchStateInitialized()
+        let checkpoint = chat.createCheckpoint()
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+        return checkpoint
+    }
+
+    func createBranchFromCheckpoint(checkpointId: UUID, name: String) throws -> UUID? {
+        chat.ensureBranchStateInitialized()
+        let branchId = chat.createBranchFromCheckpoint(checkpointId: checkpointId, name: name)
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+        return branchId
+    }
+
+    @discardableResult
+    func switchBranch(_ branchId: UUID) throws -> Bool {
+        let switched = chat.switchBranch(branchId)
+        if switched {
+            chat.updatedAt = Date()
+            try store.save(chat: chat)
+        }
+        return switched
+    }
+
+    func listCheckpoints() -> [(UUID, UUID)] {
+        let checkpoints = chat.branchState?.checkpoints ?? [:]
+        return checkpoints.keys.sorted(by: { $0.uuidString < $1.uuidString }).map { ($0, checkpoints[$0] ?? UUID()) }
+    }
+
+    func runStrategyBenchmarkScenario() async -> [StrategyBenchmarkResult] {
+        let scenario = Self.benchmarkScenario12Messages()
+        var results: [StrategyBenchmarkResult] = []
+        let baseline = chat
+
+        for strategy in ContextStrategyKind.allCases {
+            chat = baseline
+            try? store.save(chat: chat)
+
+            var totalInput = 0
+            var totalOutput = 0
+            var totalCost: Double = 0
+            var errors: [String] = []
+            var step10: String?
+            var step12: String?
+            let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
+
+            for (index, prompt) in scenario.enumerated() {
+                do {
+                    let response = try await send(
+                        userText: prompt,
+                        strategyOverride: strategy,
+                        windowSizeOverride: AppSettings.contextWindowSize()
+                    )
+                    totalInput += response.usageTokens.inputTokens
+                    totalOutput += response.usageTokens.outputTokens
+                    totalCost += response.turn.metrics.costTotal ?? 0
+                    if index == 9 { step10 = response.fullText }
+                    if index == 11 { step12 = response.fullText }
+                } catch let error as OpenAIClientError {
+                    errors.append(error.userMessage)
+                } catch {
+                    errors.append(error.localizedDescription)
+                }
+            }
+
+            results.append(
+                StrategyBenchmarkResult(
+                    strategy: strategy,
+                    model: model.rawValue,
+                    totalInputTokens: totalInput,
+                    totalOutputTokens: totalOutput,
+                    totalTokens: totalInput + totalOutput,
+                    totalCostUSD: totalCost > 0 ? totalCost : nil,
+                    finalResponseStep10: step10,
+                    finalResponseStep12: step12,
+                    errors: errors
+                )
+            )
+        }
+
+        chat = baseline
+        try? store.save(chat: chat)
+        return results
+    }
+
     private func runAutoCompressionIfNeeded(apiKey: String) async {
         guard AppSettings.contextCompressionEnabled() else {
             return
@@ -540,6 +654,14 @@ final class ChatAgent {
         mode: TokenCountMode
     ) -> any TokenCounter {
         FallbackTokenCounter(primary: counter, fallback: remoteTokenCounter, mode: mode)
+    }
+
+    private func requestMessages(systemParts: [String], payloadMessages: [Message]) -> [Message] {
+        let systemMessages = systemParts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .map { Message(role: .system, content: $0) }
+        return systemMessages + payloadMessages
     }
 
     private func makeRequestInputDump(modelName: String, instructions: String?, messages: [Message]) -> String {
@@ -673,6 +795,23 @@ final class ChatAgent {
 //        print("⚠️ Agent assertion warning: \(text)")
         #endif
 //        print("⚠️ Agent warning: \(text)")
+    }
+
+    private static func benchmarkScenario12Messages() -> [String] {
+        [
+            "Мы собираем ТЗ для мобильного приложения. Нужен MVP для iOS.",
+            "Целевая аудитория: менеджеры проектов и команды разработки.",
+            "Главная функция: вести задачи по этапам и статусам.",
+            "Добавь ограничение: оффлайн-режим обязателен.",
+            "Плюс нужны роли пользователей: админ, редактор, наблюдатель.",
+            "Техническое требование: авторизация через SSO.",
+            "Сроки: beta через 6 недель.",
+            "Бюджет ограничен, проси компромиссы по вторичным функциям.",
+            "Нужны push-уведомления о дедлайнах.",
+            "Сформируй draft ТЗ с разделами: цели, ограничения, фичи, риски.",
+            "Добавь acceptance criteria в виде списка.",
+            "Сделай финальную версию ТЗ кратко и структурировано."
+        ]
     }
 }
 
