@@ -262,21 +262,11 @@ struct WorkingMemoryEditorView: View {
                             get: { project.workingMemory.structured.status },
                             set: { value in updateMemory { $0.structured.status = value } }
                         ))
-                        editableList(title: "Constraints", items: project.workingMemory.structured.constraints) { updated in
-                            updateMemory { $0.structured.constraints = updated }
-                        }
-                        editableList(title: "Decisions", items: project.workingMemory.structured.decisions) { updated in
-                            updateMemory { $0.structured.decisions = updated }
-                        }
-                        editableList(title: "TODO", items: project.workingMemory.structured.todo) { updated in
-                            updateMemory { $0.structured.todo = updated }
-                        }
-                        editableList(title: "Glossary", items: project.workingMemory.structured.glossary) { updated in
-                            updateMemory { $0.structured.glossary = updated }
-                        }
-                        editableList(title: "Artifacts", items: project.workingMemory.structured.artifacts) { updated in
-                            updateMemory { $0.structured.artifacts = updated }
-                        }
+                        editableList(title: "Constraints", items: bindingStructuredArray(\.constraints))
+                        editableList(title: "Decisions", items: bindingStructuredArray(\.decisions))
+                        editableList(title: "TODO", items: bindingStructuredArray(\.todo))
+                        editableList(title: "Glossary", items: bindingStructuredArray(\.glossary))
+                        editableList(title: "Artifacts", items: bindingStructuredArray(\.artifacts))
                     }
                 }
             }
@@ -295,19 +285,29 @@ struct WorkingMemoryEditorView: View {
 
     private func editableList(
         title: String,
-        items: [String],
-        onChange: @escaping ([String]) -> Void
+        items: Binding<[String]>
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.headline)
-            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+            ForEach(Array(items.wrappedValue.enumerated()), id: \.offset) { index, _ in
                 HStack {
-                    Text(item).lineLimit(1)
+                    TextField(
+                        "Enter \(title.lowercased()) item",
+                        text: Binding(
+                            get: {
+                                guard index < items.wrappedValue.count else { return "" }
+                                return items.wrappedValue[index]
+                            },
+                            set: { newValue in
+                                guard index < items.wrappedValue.count else { return }
+                                items.wrappedValue[index] = newValue
+                            }
+                        )
+                    )
                     Spacer()
                     Button(role: .destructive) {
-                        var updated = items
-                        updated.remove(at: index)
-                        onChange(updated)
+                        guard index < items.wrappedValue.count else { return }
+                        items.wrappedValue.remove(at: index)
                     } label: {
                         Image(systemName: "trash")
                     }
@@ -315,12 +315,23 @@ struct WorkingMemoryEditorView: View {
             }
 
             Button("Add") {
-                var updated = items
-                updated.append("New item")
-                onChange(updated)
+                items.wrappedValue.append("")
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func bindingStructuredArray(_ keyPath: WritableKeyPath<WorkingMemoryStructured, [String]>) -> Binding<[String]> {
+        Binding(
+            get: {
+                project?.workingMemory.structured[keyPath: keyPath] ?? []
+            },
+            set: { updated in
+                updateMemory { memory in
+                    memory.structured[keyPath: keyPath] = updated
+                }
+            }
+        )
     }
 
     private func load() {
@@ -360,4 +371,3 @@ struct WorkingMemoryEditorView: View {
         }
     }
 }
-
