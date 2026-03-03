@@ -6,6 +6,8 @@ extension Notification.Name {
 
 struct ChatsListView: View {
     let store: any ChatStoreProtocol
+    let projectStore: any ProjectStoreProtocol
+    let userMemoryStore: any UserMemoryStoreProtocol
     let client: OpenAIClient
     let keychain: KeychainManaging
 
@@ -24,6 +26,8 @@ struct ChatsListView: View {
                         ChatDetailView(
                             chatId: chat.id,
                             store: store,
+                            projectStore: projectStore,
+                            userMemoryStore: userMemoryStore,
                             client: client,
                             keychain: keychain,
                             onChatChanged: loadChats
@@ -124,7 +128,8 @@ struct ChatsListView: View {
 
     private func createChat() {
         do {
-            _ = try store.createChat(systemInstructions: "")
+            _ = try store.createChat(systemInstructions: "", projectId: nil)
+            // default chat is not bound to any project
             loadChats()
         } catch {
             errorMessage = "Failed to create chat."

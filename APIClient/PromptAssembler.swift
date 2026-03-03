@@ -1,0 +1,116 @@
+import Foundation
+
+struct PromptAssembler {
+    let projectStore: any ProjectStoreProtocol
+    let userMemoryStore: any UserMemoryStoreProtocol
+
+    func assemble(
+        chat: Chat,
+        sessionMessages: [Message],
+        currentUserMessage: Message?,
+        baseInstructions: String?
+    ) -> AssembledPrompt {
+        let trimmedBase = baseInstructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let project = loadProject(chat.projectId)
+        let longTerm = loadLongTerm()
+
+        let resolvedWMMode = chat.workingMemoryModeOverride ?? project?.defaultWorkingMemoryMode ?? .off
+        let resolvedLTMode = chat.longTermMemoryModeOverride ?? project?.defaultLongTermMemoryMode ?? .off
+
+        var sections: [PromptSection] = []
+        var messages: [Message] = []
+
+        if !trimmedBase.isEmpty {
+            sections.append(makeSection(id: "base", title: "System Base Instructions", content: trimmedBase))
+            messages.append(Message(role: .system, content: trimmedBase))
+        }
+
+        if let longTermText = renderLongTerm(longTerm, mode: resolvedLTMode), !longTermText.isEmpty {
+            sections.append(makeSection(id: "lt", title: "Long-term Memory (\(resolvedLTMode.title))", content: longTermText))
+            messages.append(Message(role: .system, content: "LONG-TERM MEMORY:\n\(longTermText)"))
+        }
+
+        if let project, let wmText = renderWorkingMemory(project.workingMemory, mode: resolvedWMMode), !wmText.isEmpty {
+            sections.append(makeSection(id: "wm", title: "Working Memory (\(resolvedWMMode.title))", content: wmText))
+            messages.append(Message(role: .system, content: "WORKING MEMORY:\n\(wmText)"))
+        }
+
+        if !sessionMessages.isEmpty {
+            let historyText = sessionMessages.map { "[\($0.role.rawValue)] \($0.content)" }.joined(separator: "\n\n")
+            sections.append(makeSection(id: "session", title: "Session History", content: historyText))
+            messages.append(contentsOf: sessionMessages)
+        }
+
+        if let currentUserMessage {
+            sections.append(makeSection(id: "current_user", title: "Current User Message", content: currentUserMessage.content))
+            messages.append(currentUserMessage)
+        }
+
+        let rendered = sections.map { "[\($0.title)]\n\($0.content)" }.joined(separator: "\n\n")
+        let total = sections.reduce(0) { $0 + $1.tokenEstimate }
+
+        return AssembledPrompt(
+            sections: sections,
+            messages: messages,
+            renderedText: rendered,
+            totalTokenEstimate: total,
+            isApproximate: true
+        )
+    }
+
+    private func renderWorkingMemory(_ wm: WorkingMemory, mode: WorkingMemoryMode) -> String? {
+        switch mode {
+        case .off:
+            return nil
+        case .summaryOnly:
+            return wm.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : wm.summary
+        case .full:
+            let summary = wm.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let structured = wm.structured.renderedText().trimmingCharacters(in: .whitespacesAndNewlines)
+            if summary.isEmpty && structured.isEmpty {
+                return nil
+            }
+            if summary.isEmpty { return structured }
+            if structured.isEmpty { return summary }
+            return "Summary:\n\(summary)\n\nStructured:\n\(structured)"
+        }
+    }
+
+    private func renderLongTerm(_ lt: UserLongTermMemory, mode: LongTermMemoryMode) -> String? {
+        switch mode {
+        case .off:
+            return nil
+        case .profileOnly:
+            let profile = lt.profileText().trimmingCharacters(in: .whitespacesAndNewlines)
+            return profile.isEmpty ? nil : profile
+        case .full:
+            let full = lt.fullText().trimmingCharacters(in: .whitespacesAndNewlines)
+            return full.isEmpty ? nil : full
+        }
+    }
+
+    private func makeSection(id: String, title: String, content: String) -> PromptSection {
+        let tokens = estimateTokens(content)
+        return PromptSection(
+            id: id,
+            title: title,
+            content: content,
+            tokenEstimate: tokens,
+            isApproximate: true
+        )
+    }
+
+    private func estimateTokens(_ text: String) -> Int {
+        max(0, Int(ceil(Double(text.count) / 4.0)))
+    }
+
+    private func loadProject(_ id: UUID?) -> Project? {
+        guard let id else { return nil }
+        return try? projectStore.loadProject(id: id)
+    }
+
+    private func loadLongTerm() -> UserLongTermMemory {
+        (try? userMemoryStore.load()) ?? UserLongTermMemory()
+    }
+}
+

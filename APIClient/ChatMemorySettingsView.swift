@@ -1,0 +1,148 @@
+import SwiftUI
+
+private enum OptionalWorkingMode: String, CaseIterable, Identifiable {
+    case projectDefault
+    case off
+    case summaryOnly
+    case full
+
+    var id: String { rawValue }
+}
+
+private enum OptionalLongTermMode: String, CaseIterable, Identifiable {
+    case projectDefault
+    case off
+    case profileOnly
+    case full
+
+    var id: String { rawValue }
+}
+
+struct ChatMemorySettingsView: View {
+    let chatId: UUID
+    let chatStore: any ChatStoreProtocol
+    let projectStore: any ProjectStoreProtocol
+
+    @State private var chat: Chat?
+    @State private var wmMode: OptionalWorkingMode = .projectDefault
+    @State private var ltMode: OptionalLongTermMode = .projectDefault
+    @State private var errorMessage: String?
+
+    var body: some View {
+        Form {
+            if let chat {
+                Section("Working Memory") {
+                    Picker("Mode", selection: $wmMode) {
+                        Text("Use project default").tag(OptionalWorkingMode.projectDefault)
+                        Text("Off").tag(OptionalWorkingMode.off)
+                        Text("Summary only").tag(OptionalWorkingMode.summaryOnly)
+                        Text("Full").tag(OptionalWorkingMode.full)
+                    }
+                    Text("Resolved: \(resolvedWM(for: chat).title)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Long-term Memory") {
+                    Picker("Mode", selection: $ltMode) {
+                        Text("Use project default").tag(OptionalLongTermMode.projectDefault)
+                        Text("Off").tag(OptionalLongTermMode.off)
+                        Text("Profile only").tag(OptionalLongTermMode.profileOnly)
+                        Text("Full").tag(OptionalLongTermMode.full)
+                    }
+                    Text("Resolved: \(resolvedLT(for: chat).title)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Chat Memory")
+        .onAppear(perform: load)
+        .onChange(of: wmMode) { _ in saveModes() }
+        .onChange(of: ltMode) { _ in saveModes() }
+        .alert("Error", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
+    }
+
+    private func load() {
+        do {
+            let loaded = try chatStore.loadChat(id: chatId)
+            chat = loaded
+            wmMode = loaded.workingMemoryModeOverride.map {
+                switch $0 {
+                case .off: return .off
+                case .summaryOnly: return .summaryOnly
+                case .full: return .full
+                }
+            } ?? .projectDefault
+
+            ltMode = loaded.longTermMemoryModeOverride.map {
+                switch $0 {
+                case .off: return .off
+                case .profileOnly: return .profileOnly
+                case .full: return .full
+                }
+            } ?? .projectDefault
+        } catch {
+            errorMessage = "Failed to load chat memory settings."
+        }
+    }
+
+    private func saveModes() {
+        guard var chat else { return }
+        chat.workingMemoryModeOverride = {
+            switch wmMode {
+            case .projectDefault: return nil
+            case .off: return .off
+            case .summaryOnly: return .summaryOnly
+            case .full: return .full
+            }
+        }()
+
+        chat.longTermMemoryModeOverride = {
+            switch ltMode {
+            case .projectDefault: return nil
+            case .off: return .off
+            case .profileOnly: return .profileOnly
+            case .full: return .full
+            }
+        }()
+
+        chat.updatedAt = Date()
+        do {
+            try chatStore.save(chat: chat)
+            self.chat = chat
+        } catch {
+            errorMessage = "Failed to save chat memory settings."
+        }
+    }
+
+    private func resolvedWM(for chat: Chat) -> WorkingMemoryMode {
+        if let override = chat.workingMemoryModeOverride {
+            return override
+        }
+        if let projectId = chat.projectId,
+           let project = try? projectStore.loadProject(id: projectId) {
+            return project.defaultWorkingMemoryMode
+        }
+        return .off
+    }
+
+    private func resolvedLT(for chat: Chat) -> LongTermMemoryMode {
+        if let override = chat.longTermMemoryModeOverride {
+            return override
+        }
+        if let projectId = chat.projectId,
+           let project = try? projectStore.loadProject(id: projectId) {
+            return project.defaultLongTermMemoryMode
+        }
+        return .off
+    }
+}
+

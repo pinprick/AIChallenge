@@ -33,8 +33,8 @@ final class FileChatStore: ChatStoreProtocol {
         try? createIndexIfNeeded()
     }
 
-    func createChat(systemInstructions: String = "") throws -> Chat {
-        var chat = Chat(systemInstructions: systemInstructions)
+    func createChat(systemInstructions: String = "", projectId: UUID? = nil) throws -> Chat {
+        var chat = Chat(projectId: projectId, systemInstructions: systemInstructions)
         chat.updatedAt = Date()
 
         try saveChatFile(chat)

@@ -3,6 +3,8 @@ import SwiftUI
 struct ChatDetailView: View {
     let chatId: UUID
     let store: any ChatStoreProtocol
+    let projectStore: any ProjectStoreProtocol
+    let userMemoryStore: any UserMemoryStoreProtocol
     let client: OpenAIClient
     let keychain: KeychainManaging
     let onChatChanged: () -> Void
@@ -15,6 +17,11 @@ struct ChatDetailView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var latestTurn: TurnRecord?
+    @State private var wmSaveText: String?
+    @State private var ltSaveText: String?
+    @State private var isShowingSavedAlert: Bool = false
+    @State private var savedMessage: String = ""
+    @State private var promptInspectorPayload: (assembled: AssembledPrompt, wm: WorkingMemoryMode, lt: LongTermMemoryMode)?
 
     var body: some View {
         VStack(spacing: 12) {
@@ -89,6 +96,36 @@ struct ChatDetailView: View {
 
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink {
+                    ChatMemorySettingsView(
+                        chatId: chatId,
+                        chatStore: store,
+                        projectStore: projectStore
+                    )
+                } label: {
+                    Text("Memory")
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                if let payload = promptInspectorPayload {
+                    NavigationLink {
+                        PromptAssemblyInspectorView(
+                            assembled: payload.assembled,
+                            wmMode: payload.wm,
+                            ltMode: payload.lt
+                        )
+                    } label: {
+                        Text("Inspector")
+                    }
+                } else {
+                    Button("Inspector") {
+                        buildPromptInspector()
+                    }
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
                     ContextComparisonView(
                         chatId: chatId,
                         store: store,
@@ -140,6 +177,9 @@ struct ChatDetailView: View {
             }
         }
         .onAppear(perform: loadChat)
+        .onChange(of: inputText) { _ in
+            buildPromptInspector()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .chatDeleted)) { notification in
             guard let deletedChatID = notification.object as? UUID else { return }
             if deletedChatID == chatId {
@@ -156,6 +196,39 @@ struct ChatDetailView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        .alert("Saved", isPresented: $isShowingSavedAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(savedMessage)
+        }
+        .confirmationDialog(
+            "Save to Working Memory",
+            isPresented: Binding(
+                get: { wmSaveText != nil },
+                set: { if !$0 { wmSaveText = nil } }
+            )
+        ) {
+            ForEach(WorkingMemorySaveType.allCases) { type in
+                Button(type.rawValue.capitalized) {
+                    saveToWorkingMemory(type)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Save to Long-term Memory",
+            isPresented: Binding(
+                get: { ltSaveText != nil },
+                set: { if !$0 { ltSaveText = nil } }
+            )
+        ) {
+            ForEach(LongTermSaveType.allCases) { type in
+                Button(type.rawValue.capitalized) {
+                    saveToLongTerm(type)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     @ViewBuilder
@@ -171,6 +244,14 @@ struct ChatDetailView: View {
                 .padding()
                 .background(Color(.secondarySystemBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                .contextMenu {
+                    Button("Save to Working Memory") {
+                        wmSaveText = message.content
+                    }
+                    Button("Save to Long-term Memory") {
+                        ltSaveText = message.content
+                    }
+                }
         }
     }
 
@@ -181,11 +262,14 @@ struct ChatDetailView: View {
                 chat: chat,
                 store: store,
                 client: client,
+                projectStore: projectStore,
+                userMemoryStore: userMemoryStore,
                 apiKeyProvider: { keychain.readKey() }
             )
             messages = chat.messages
             chatTitle = chat.title
             latestTurn = chat.turns.last
+            buildPromptInspector()
         } catch {
             errorMessage = "Failed to load chat."
         }
@@ -205,6 +289,7 @@ struct ChatDetailView: View {
             chatTitle = agent.title
             latestTurn = response.turn
             inputText = ""
+            buildPromptInspector()
             onChatChanged()
         } catch let error as OpenAIClientError {
             errorMessage = error.userMessage
@@ -227,5 +312,106 @@ struct ChatDetailView: View {
         }
 
         return "user=\(metrics.userMessageTokens) history=\(metrics.historyTokens) input=\(metrics.requestInputTokens) output=\(metrics.responseOutputTokens) total=\(metrics.totalTokens) cost=\(costText)"
+    }
+
+    private func buildPromptInspector() {
+        guard let agent else {
+            promptInspectorPayload = nil
+            return
+        }
+        let pending = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pendingMessage = pending.isEmpty ? nil : Message(chatId: chatId, role: .user, content: pending)
+        let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
+        let assembled = assembler.assemble(
+            chat: agent.chat,
+            sessionMessages: agent.messages,
+            currentUserMessage: pendingMessage,
+            baseInstructions: AppSettings.instructionPreset().instructionsString
+        )
+        let modes = resolvedModes(for: agent.chat)
+        promptInspectorPayload = (assembled, modes.wm, modes.lt)
+    }
+
+    private func resolvedModes(for chat: Chat) -> (wm: WorkingMemoryMode, lt: LongTermMemoryMode) {
+        if let projectId = chat.projectId,
+           let project = try? projectStore.loadProject(id: projectId) {
+            return (
+                chat.workingMemoryModeOverride ?? project.defaultWorkingMemoryMode,
+                chat.longTermMemoryModeOverride ?? project.defaultLongTermMemoryMode
+            )
+        }
+        return (
+            chat.workingMemoryModeOverride ?? .off,
+            chat.longTermMemoryModeOverride ?? .off
+        )
+    }
+
+    private func saveToWorkingMemory(_ type: WorkingMemorySaveType) {
+        guard let text = wmSaveText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            wmSaveText = nil
+            return
+        }
+        guard let agent else { return }
+        guard let projectId = agent.chat.projectId else {
+            errorMessage = "Chat is not linked to a project."
+            wmSaveText = nil
+            return
+        }
+        do {
+            var project = try projectStore.loadProject(id: projectId)
+            switch type {
+            case .goal:
+                project.workingMemory.structured.goal = text
+            case .constraint:
+                project.workingMemory.structured.constraints.append(text)
+            case .decision:
+                project.workingMemory.structured.decisions.append(text)
+            case .todo:
+                project.workingMemory.structured.todo.append(text)
+            case .glossary:
+                project.workingMemory.structured.glossary.append(text)
+            case .artifact:
+                project.workingMemory.structured.artifacts.append(text)
+            }
+            project.updatedAt = Date()
+            project.workingMemory.updatedAt = Date()
+            try projectStore.saveProject(project)
+            savedMessage = "Saved to Working Memory."
+            isShowingSavedAlert = true
+            wmSaveText = nil
+            buildPromptInspector()
+        } catch {
+            errorMessage = "Failed to save to Working Memory."
+            wmSaveText = nil
+        }
+    }
+
+    private func saveToLongTerm(_ type: LongTermSaveType) {
+        guard let text = ltSaveText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty else {
+            ltSaveText = nil
+            return
+        }
+        do {
+            var memory = try userMemoryStore.load()
+            switch type {
+            case .preference:
+                memory.style = text
+            case .fact:
+                memory.facts.append(text)
+            case .policy:
+                memory.policies.append(text)
+            }
+            memory.updatedAt = Date()
+            try userMemoryStore.save(memory)
+            savedMessage = "Saved to Long-term Memory."
+            isShowingSavedAlert = true
+            ltSaveText = nil
+            buildPromptInspector()
+        } catch {
+            errorMessage = "Failed to save to Long-term Memory."
+            ltSaveText = nil
+        }
     }
 }

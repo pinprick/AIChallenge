@@ -19,6 +19,8 @@ final class ChatAgent {
     private let store: any ChatStoreProtocol
     private let client: OpenAIClient
     private let apiKeyProvider: () -> String?
+    private let projectStore: any ProjectStoreProtocol
+    private let userMemoryStore: any UserMemoryStoreProtocol
     private let remoteTokenCounter: RemoteTokenCounter
     private let localTokenCounter: LocalTokenCounter
     private let contextCompressor: ContextCompressor
@@ -40,12 +42,16 @@ final class ChatAgent {
         chat: Chat,
         store: any ChatStoreProtocol,
         client: OpenAIClient,
+        projectStore: any ProjectStoreProtocol = LocalProjectStore.shared,
+        userMemoryStore: any UserMemoryStoreProtocol = LocalUserMemoryStore.shared,
         apiKeyProvider: @escaping () -> String?,
         contextCompressor: ContextCompressor = ContextCompressor()
     ) {
         self.chat = chat
         self.store = store
         self.client = client
+        self.projectStore = projectStore
+        self.userMemoryStore = userMemoryStore
         self.apiKeyProvider = apiKeyProvider
         self.remoteTokenCounter = RemoteTokenCounter(client: client, apiKeyProvider: apiKeyProvider)
         self.localTokenCounter = LocalTokenCounter()
@@ -76,7 +82,6 @@ final class ChatAgent {
 
         let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
         let historyBuilt = strategy.buildContext(conversation: chat, windowSize: windowSize)
-        let historyMessagesForMetrics = requestMessages(systemParts: historyBuilt.systemParts, payloadMessages: historyBuilt.messages)
 
         var workingChat = chat
         workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
@@ -94,7 +99,24 @@ final class ChatAgent {
             options: options
         )
         let fullBuilt = strategy.buildContext(conversation: workingChat, windowSize: windowSize)
-        let requestMessagesForSend = requestMessages(systemParts: fullBuilt.systemParts, payloadMessages: fullBuilt.messages)
+        let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
+        let fullBase = joinSystemBase(instructions: options.instructions, systemParts: fullBuilt.systemParts)
+        let assembledFull = assembler.assemble(
+            chat: workingChat,
+            sessionMessages: fullBuilt.messages,
+            currentUserMessage: nil,
+            baseInstructions: fullBase
+        )
+        let requestMessagesForSend = assembledFull.messages
+
+        let historyBase = joinSystemBase(instructions: options.instructions, systemParts: historyBuilt.systemParts)
+        let assembledHistory = assembler.assemble(
+            chat: chat,
+            sessionMessages: historyBuilt.messages,
+            currentUserMessage: nil,
+            baseInstructions: historyBase
+        )
+        let historyMessagesForMetrics = assembledHistory.messages
 
         let contextLimit = ModelCatalog.contextLimit(for: modelName)
         let preflightCounter = counterForPlanner(counter: counter, mode: mode)
@@ -137,7 +159,9 @@ final class ChatAgent {
 
         let timestamp = Date()
 
-        print("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
+        let modes = resolvedMemoryModes(for: workingChat)
+        print("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) wm_mode=\(modes.wm.title) lt_mode=\(modes.lt.title) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
+        print("🧠 Prompt sections tokens=\(assembledFull.sections.map { "\($0.id):\($0.tokenEstimate)" }.joined(separator: ", ")) total≈\(assembledFull.totalTokenEstimate)")
         print("🧠 prompt_before_send=\n\(requestInputDump)")
 
         if AgentPreflightPlanner.shouldBlock(overflowPlanned: overflowPlanned, handling: effectiveOverflowHandling) {
@@ -654,6 +678,28 @@ final class ChatAgent {
         mode: TokenCountMode
     ) -> any TokenCounter {
         FallbackTokenCounter(primary: counter, fallback: remoteTokenCounter, mode: mode)
+    }
+
+    private func joinSystemBase(instructions: String?, systemParts: [String]) -> String? {
+        let parts = ([instructions] + systemParts)
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !parts.isEmpty else { return nil }
+        return parts.joined(separator: "\n\n")
+    }
+
+    private func resolvedMemoryModes(for chat: Chat) -> (wm: WorkingMemoryMode, lt: LongTermMemoryMode) {
+        if let projectId = chat.projectId,
+           let project = try? projectStore.loadProject(id: projectId) {
+            return (
+                chat.workingMemoryModeOverride ?? project.defaultWorkingMemoryMode,
+                chat.longTermMemoryModeOverride ?? project.defaultLongTermMemoryMode
+            )
+        }
+        return (
+            chat.workingMemoryModeOverride ?? .off,
+            chat.longTermMemoryModeOverride ?? .off
+        )
     }
 
     private func requestMessages(systemParts: [String], payloadMessages: [Message]) -> [Message] {

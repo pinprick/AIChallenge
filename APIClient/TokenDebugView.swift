@@ -194,7 +194,7 @@ struct TokenDebugView: View {
         var scenarioChatID: UUID?
 
         do {
-            let chat = try store.createChat(systemInstructions: "Ты помощник для технического анализа токенов.")
+            let chat = try store.createChat(systemInstructions: "Ты помощник для технического анализа токенов.", projectId: nil)
             scenarioChatID = chat.id
             let agent = makeAgent(for: chat)
             try await action(agent)
