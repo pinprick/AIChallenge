@@ -244,8 +244,17 @@ struct UserLongTermMemory: Codable {
 
     func profileText() -> String {
         let profile = activeProfile
+        let languageInstruction: String? = {
+            let language = profile.language.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !language.isEmpty else { return nil }
+            return """
+Response language: \(language).
+Always respond in this language regardless of the language of the user's message.
+"""
+        }()
+
         return [
-            profile.language.isEmpty ? nil : "Language: \(profile.language)",
+            languageInstruction,
             profile.tone.isEmpty ? nil : "Tone: \(profile.tone)",
             profile.verbosity.isEmpty ? nil : "Verbosity: \(profile.verbosity)",
             profile.style.isEmpty ? nil : "Style: \(profile.style)"
