@@ -26,7 +26,8 @@ struct PromptAssembler {
         }
 
         if let longTermText = renderLongTerm(longTerm, mode: resolvedLTMode), !longTermText.isEmpty {
-            sections.append(makeSection(id: "lt", title: "Long-term Memory (\(resolvedLTMode.title))", content: longTermText))
+            let ltTitle = "Long-term Memory (\(resolvedLTMode.title)) | Active profile: \(longTerm.activeProfile.name)"
+            sections.append(makeSection(id: "lt", title: ltTitle, content: longTermText))
             messages.append(Message(role: .system, content: "LONG-TERM MEMORY:\n\(longTermText)"))
         }
 
@@ -113,4 +114,3 @@ struct PromptAssembler {
         (try? userMemoryStore.load()) ?? UserLongTermMemory()
     }
 }
-

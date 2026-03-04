@@ -115,39 +115,140 @@ struct Project: Codable, Identifiable {
     }
 }
 
-struct UserLongTermMemory: Codable {
+struct UserProfile: Codable, Identifiable, Equatable {
+    let id: UUID
+    var name: String
     var language: String
     var tone: String
     var verbosity: String
     var style: String
+    var updatedAt: Date
+
+    init(
+        id: UUID = UUID(),
+        name: String = "Default",
+        language: String = "",
+        tone: String = "",
+        verbosity: String = "",
+        style: String = "",
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.name = name
+        self.language = language
+        self.tone = tone
+        self.verbosity = verbosity
+        self.style = style
+        self.updatedAt = updatedAt
+    }
+}
+
+struct UserLongTermMemory: Codable {
+    var profiles: [UserProfile]
+    var activeProfileId: UUID
     var facts: [String]
     var policies: [String]
     var updatedAt: Date
 
     init(
-        language: String = "",
-        tone: String = "",
-        verbosity: String = "",
-        style: String = "",
+        profiles: [UserProfile] = [UserProfile(name: "Default")],
+        activeProfileId: UUID? = nil,
         facts: [String] = [],
         policies: [String] = [],
         updatedAt: Date = Date()
     ) {
-        self.language = language
-        self.tone = tone
-        self.verbosity = verbosity
-        self.style = style
+        let safeProfiles = profiles.isEmpty ? [UserProfile(name: "Default")] : profiles
+        self.profiles = safeProfiles
+        self.activeProfileId = activeProfileId ?? safeProfiles.first!.id
         self.facts = facts
         self.policies = policies
         self.updatedAt = updatedAt
+        ensureValidActiveProfile()
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case profiles
+        case activeProfileId
+        case facts
+        case policies
+        case updatedAt
+        case language
+        case tone
+        case verbosity
+        case style
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+
+        let decodedProfiles = try container.decodeIfPresent([UserProfile].self, forKey: .profiles)
+        let legacyLanguage = try container.decodeIfPresent(String.self, forKey: .language) ?? ""
+        let legacyTone = try container.decodeIfPresent(String.self, forKey: .tone) ?? ""
+        let legacyVerbosity = try container.decodeIfPresent(String.self, forKey: .verbosity) ?? ""
+        let legacyStyle = try container.decodeIfPresent(String.self, forKey: .style) ?? ""
+
+        if let decodedProfiles, !decodedProfiles.isEmpty {
+            profiles = decodedProfiles
+            activeProfileId = try container.decodeIfPresent(UUID.self, forKey: .activeProfileId) ?? decodedProfiles.first!.id
+        } else {
+            // Migration from legacy single-profile storage.
+            let migrated = UserProfile(
+                name: "Default",
+                language: legacyLanguage,
+                tone: legacyTone,
+                verbosity: legacyVerbosity,
+                style: legacyStyle
+            )
+            profiles = [migrated]
+            activeProfileId = migrated.id
+        }
+
+        facts = try container.decodeIfPresent([String].self, forKey: .facts) ?? []
+        policies = try container.decodeIfPresent([String].self, forKey: .policies) ?? []
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+        ensureValidActiveProfile()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(profiles, forKey: .profiles)
+        try container.encode(activeProfileId, forKey: .activeProfileId)
+        try container.encode(facts, forKey: .facts)
+        try container.encode(policies, forKey: .policies)
+        try container.encode(updatedAt, forKey: .updatedAt)
+    }
+
+    mutating func ensureValidActiveProfile() {
+        if profiles.isEmpty {
+            let fallback = UserProfile(name: "Default")
+            profiles = [fallback]
+            activeProfileId = fallback.id
+            return
+        }
+        if !profiles.contains(where: { $0.id == activeProfileId }) {
+            activeProfileId = profiles.first!.id
+        }
+    }
+
+    var activeProfile: UserProfile {
+        profiles.first(where: { $0.id == activeProfileId }) ?? profiles.first!
+    }
+
+    mutating func updateActiveProfile(_ mutate: (inout UserProfile) -> Void) {
+        ensureValidActiveProfile()
+        guard let index = profiles.firstIndex(where: { $0.id == activeProfileId }) else { return }
+        mutate(&profiles[index])
+        profiles[index].updatedAt = Date()
+        updatedAt = Date()
     }
 
     func profileText() -> String {
-        [
-            language.isEmpty ? nil : "Language: \(language)",
-            tone.isEmpty ? nil : "Tone: \(tone)",
-            verbosity.isEmpty ? nil : "Verbosity: \(verbosity)",
-            style.isEmpty ? nil : "Style: \(style)"
+        let profile = activeProfile
+        return [
+            profile.language.isEmpty ? nil : "Language: \(profile.language)",
+            profile.tone.isEmpty ? nil : "Tone: \(profile.tone)",
+            profile.verbosity.isEmpty ? nil : "Verbosity: \(profile.verbosity)",
+            profile.style.isEmpty ? nil : "Style: \(profile.style)"
         ]
         .compactMap { $0 }
         .joined(separator: "\n")
@@ -203,4 +304,3 @@ enum LongTermSaveType: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 }
-

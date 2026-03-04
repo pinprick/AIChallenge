@@ -397,7 +397,9 @@ struct ChatDetailView: View {
             var memory = try userMemoryStore.load()
             switch type {
             case .preference:
-                memory.style = text
+                memory.updateActiveProfile { profile in
+                    profile.style = text
+                }
             case .fact:
                 memory.facts.append(text)
             case .policy:
