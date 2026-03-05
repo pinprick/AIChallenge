@@ -8,7 +8,12 @@ struct PromptAssembler {
         chat: Chat,
         sessionMessages: [Message],
         currentUserMessage: Message?,
-        baseInstructions: String?
+        baseInstructions: String?,
+        taskContext: TaskContext? = nil,
+        planArtifact: PlanArtifact? = nil,
+        executionArtifact: ExecutionArtifact? = nil,
+        validationArtifact: ValidationArtifact? = nil,
+        invariants: [AnyInvariant] = []
     ) -> AssembledPrompt {
         let trimmedBase = baseInstructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let project = loadProject(chat.projectId)
@@ -34,6 +39,21 @@ struct PromptAssembler {
         if let project, let wmText = renderWorkingMemory(project.workingMemory, mode: resolvedWMMode), !wmText.isEmpty {
             sections.append(makeSection(id: "wm", title: "Working Memory (\(resolvedWMMode.title))", content: wmText))
             messages.append(Message(role: .system, content: "WORKING MEMORY:\n\(wmText)"))
+        }
+
+        if let taskSection = renderTaskState(
+            taskContext: taskContext,
+            planArtifact: planArtifact,
+            executionArtifact: executionArtifact,
+            validationArtifact: validationArtifact
+        ) {
+            sections.append(makeSection(id: "task_state", title: "TASK_STATE", content: taskSection))
+            messages.append(Message(role: .system, content: "[TASK_STATE]\n\(taskSection)"))
+        }
+
+        if let invariantSection = renderInvariants(invariants), !invariantSection.isEmpty {
+            sections.append(makeSection(id: "invariants", title: "INVARIANTS", content: invariantSection))
+            messages.append(Message(role: .system, content: "[INVARIANTS]\n\(invariantSection)"))
         }
 
         if !sessionMessages.isEmpty {
@@ -88,6 +108,59 @@ struct PromptAssembler {
             let full = lt.fullText().trimmingCharacters(in: .whitespacesAndNewlines)
             return full.isEmpty ? nil : full
         }
+    }
+
+    private func renderTaskState(
+        taskContext: TaskContext?,
+        planArtifact: PlanArtifact?,
+        executionArtifact: ExecutionArtifact?,
+        validationArtifact: ValidationArtifact?
+    ) -> String? {
+        guard let taskContext else { return nil }
+
+        var parts: [String] = []
+        parts.append("title: \(taskContext.taskTitle)")
+        parts.append("stage: \(taskContext.stage.rawValue)")
+        parts.append("step: \(taskContext.stepIndex)/\(taskContext.stepTotal)")
+        parts.append("isPaused: \(taskContext.isPaused)")
+        if !taskContext.current.isEmpty {
+            parts.append("current: \(taskContext.current)")
+        }
+        if !taskContext.expectedAction.isEmpty {
+            parts.append("expectedAction: \(taskContext.expectedAction)")
+        }
+        if !taskContext.plan.isEmpty {
+            parts.append("plan:\n- " + taskContext.plan.joined(separator: "\n- "))
+        }
+        if !taskContext.done.isEmpty {
+            parts.append("done:\n- " + taskContext.done.joined(separator: "\n- "))
+        }
+
+        if let planArtifact {
+            parts.append("planArtifact.goal: \(planArtifact.goal)")
+            if !planArtifact.constraints.isEmpty {
+                parts.append("planArtifact.constraints:\n- " + planArtifact.constraints.joined(separator: "\n- "))
+            }
+        }
+        if let executionArtifact {
+            parts.append("executionArtifact.summary: \(executionArtifact.changesSummary)")
+        }
+        if let validationArtifact {
+            parts.append("validationArtifact.decision: \(validationArtifact.decision)")
+        }
+
+        return parts.joined(separator: "\n\n")
+    }
+
+    private func renderInvariants(_ invariants: [AnyInvariant]) -> String? {
+        guard !invariants.isEmpty else { return nil }
+        let lines = invariants.map { "- \($0.description)" }.joined(separator: "\n")
+        return """
+Hard rules:
+\(lines)
+
+Violation is forbidden.
+"""
     }
 
     private func makeSection(id: String, title: String, content: String) -> PromptSection {

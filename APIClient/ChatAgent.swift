@@ -35,6 +35,11 @@ final class ChatAgent {
     var summaryBlocks: [SummaryBlock] { chat.summaryBlocks }
     var benchmarkEntries: [BenchmarkEntry] { chat.benchmarkEntries }
     var factsMemory: FactsMemory? { chat.factsMemory }
+    var taskContext: TaskContext? { chat.taskContext }
+    var planArtifact: PlanArtifact? { chat.planArtifact }
+    var executionArtifact: ExecutionArtifact? { chat.executionArtifact }
+    var validationArtifact: ValidationArtifact? { chat.validationArtifact }
+    var invariantViolations: [InvariantViolation] { chat.invariantViolations }
     var currentBranchId: UUID? { chat.branchState?.currentBranchId }
     var branches: [BranchState] { chat.branchSummaries() }
 
@@ -80,6 +85,11 @@ final class ChatAgent {
         let mode = tokenCountModeFromSettings()
         let counter: any TokenCounter = mode == .remotePreflight ? remoteTokenCounter : localTokenCounter
 
+        ensureTaskContext()
+        if chat.taskContext?.isPaused == true {
+            throw OpenAIClientError.apiError("Task is paused. Resume to continue.")
+        }
+
         let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
         let historyBuilt = strategy.buildContext(conversation: chat, windowSize: windowSize)
 
@@ -98,23 +108,42 @@ final class ChatAgent {
             apiKey: apiKey,
             options: options
         )
+        let resolvedInvariants = loadResolvedInvariants(for: workingChat)
+        let stagePrompt = workingChat.taskContext.map { StagePromptFactory.prompt(for: $0.stage) }
+
         let fullBuilt = strategy.buildContext(conversation: workingChat, windowSize: windowSize)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
-        let fullBase = joinSystemBase(instructions: options.instructions, systemParts: fullBuilt.systemParts)
+        let fullBase = joinSystemBase(
+            instructions: options.instructions,
+            systemParts: fullBuilt.systemParts + [stagePrompt].compactMap { $0 }
+        )
         let assembledFull = assembler.assemble(
             chat: workingChat,
             sessionMessages: fullBuilt.messages,
             currentUserMessage: nil,
-            baseInstructions: fullBase
+            baseInstructions: fullBase,
+            taskContext: workingChat.taskContext,
+            planArtifact: workingChat.planArtifact,
+            executionArtifact: workingChat.executionArtifact,
+            validationArtifact: workingChat.validationArtifact,
+            invariants: resolvedInvariants
         )
         let requestMessagesForSend = assembledFull.messages
 
-        let historyBase = joinSystemBase(instructions: options.instructions, systemParts: historyBuilt.systemParts)
+        let historyBase = joinSystemBase(
+            instructions: options.instructions,
+            systemParts: historyBuilt.systemParts + [stagePrompt].compactMap { $0 }
+        )
         let assembledHistory = assembler.assemble(
             chat: chat,
             sessionMessages: historyBuilt.messages,
             currentUserMessage: nil,
-            baseInstructions: historyBase
+            baseInstructions: historyBase,
+            taskContext: chat.taskContext,
+            planArtifact: chat.planArtifact,
+            executionArtifact: chat.executionArtifact,
+            validationArtifact: chat.validationArtifact,
+            invariants: resolvedInvariants
         )
         let historyMessagesForMetrics = assembledHistory.messages
 
@@ -161,6 +190,7 @@ final class ChatAgent {
 
         let modes = resolvedMemoryModes(for: workingChat)
         print("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) wm_mode=\(modes.wm.title) lt_mode=\(modes.lt.title) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
+        print("🧠 Task stage=\(workingChat.taskContext?.stage.rawValue ?? "-") paused=\(workingChat.taskContext?.isPaused ?? false) invariants=\(resolvedInvariants.count)")
         print("🧠 Prompt sections tokens=\(assembledFull.sections.map { "\($0.id):\($0.tokenEstimate)" }.joined(separator: ", ")) total≈\(assembledFull.totalTokenEstimate)")
         print("🧠 prompt_before_send=\n\(requestInputDump)")
 
@@ -200,12 +230,83 @@ final class ChatAgent {
         let start = DispatchTime.now().uptimeNanoseconds
 
         do {
-            let response = try await client.sendConversation(
+            var response = try await client.sendConversation(
                 messages: requestMessagesForSend,
                 apiKey: apiKey,
                 model: modelName,
                 options: options
             )
+            let invariantsEngine = InvariantsEngine()
+            var violations = invariantsEngine.violations(for: response.text, invariants: resolvedInvariants)
+            if !violations.isEmpty {
+                let retrySystemMessage = Message(
+                    role: .system,
+                    content: invariantsEngine.violationsInstruction(violations)
+                )
+                let retryMessages = requestMessagesForSend + [retrySystemMessage]
+                do {
+                    let retried = try await client.sendConversation(
+                        messages: retryMessages,
+                        apiKey: apiKey,
+                        model: modelName,
+                        options: options
+                    )
+                    let retryViolations = invariantsEngine.violations(for: retried.text, invariants: resolvedInvariants)
+                    if retryViolations.isEmpty {
+                        response = retried
+                        violations = []
+                    } else {
+                        violations = retryViolations
+                        chat.invariantViolations = retryViolations
+                        chat.updatedAt = Date()
+                        try? store.save(chat: chat)
+                        throw OpenAIClientError.apiError("Invariant violations after retry: \(retryViolations.map(\.description).joined(separator: "; "))")
+                    }
+                } catch {
+                    chat.invariantViolations = violations
+                    chat.updatedAt = Date()
+                    try? store.save(chat: chat)
+                    throw error
+                }
+            }
+
+            chat.invariantViolations = []
+
+            if var task = chat.taskContext {
+                var planArtifact = chat.planArtifact
+                var executionArtifact = chat.executionArtifact
+                var validationArtifact = chat.validationArtifact
+
+                let applyResult = TaskStateMachine.applyModelOutput(
+                    responseText: response.text,
+                    task: &task,
+                    planArtifact: &planArtifact,
+                    executionArtifact: &executionArtifact,
+                    validationArtifact: &validationArtifact
+                )
+
+                if applyResult.parseFailed {
+                    state.planApproved = false
+                    state.finishApproved = false
+                } else {
+                    if task.stage == .planning,
+                       task.isPlanComplete,
+                       state.planApproved {
+                        TaskStateMachine.applyUserAction(.approvePlan, task: &task)
+                        state.planApproved = false
+                    }
+                    if task.stage == .validation,
+                       task.validationDecision?.lowercased() == "pass",
+                       state.finishApproved {
+                        TaskStateMachine.applyUserAction(.finish, task: &task)
+                        state.finishApproved = false
+                    }
+                }
+                chat.taskContext = task
+                chat.planArtifact = planArtifact
+                chat.executionArtifact = executionArtifact
+                chat.validationArtifact = validationArtifact
+            }
 
             let end = DispatchTime.now().uptimeNanoseconds
             let latencyMs = Int((end - start) / 1_000_000)
@@ -534,6 +635,44 @@ final class ChatAgent {
         return checkpoints.keys.sorted(by: { $0.uuidString < $1.uuidString }).map { ($0, checkpoints[$0] ?? UUID()) }
     }
 
+    func pauseTask() throws {
+        ensureTaskContext()
+        guard var task = chat.taskContext else { return }
+        TaskStateMachine.pause(&task, paused: true)
+        chat.taskContext = task
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
+    func resumeTask() throws {
+        ensureTaskContext()
+        guard var task = chat.taskContext else { return }
+        TaskStateMachine.pause(&task, paused: false)
+        chat.taskContext = task
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
+    func approvePlan() throws {
+        ensureTaskContext()
+        guard var task = chat.taskContext else { return }
+        state.planApproved = true
+        TaskStateMachine.applyUserAction(.approvePlan, task: &task)
+        chat.taskContext = task
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
+    func finishTask() throws {
+        ensureTaskContext()
+        guard var task = chat.taskContext else { return }
+        state.finishApproved = true
+        TaskStateMachine.applyUserAction(.finish, task: &task)
+        chat.taskContext = task
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
     func runStrategyBenchmarkScenario() async -> [StrategyBenchmarkResult] {
         let scenario = Self.benchmarkScenario12Messages()
         var results: [StrategyBenchmarkResult] = []
@@ -653,6 +792,36 @@ final class ChatAgent {
             instructions: preset,
             temperature: temperature
         )
+    }
+
+    private func ensureTaskContext() {
+        guard chat.taskContext == nil else { return }
+        let fallbackTitle: String = {
+            let trimmed = chat.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty || trimmed == "New Chat" ? "Task" : trimmed
+        }()
+        chat.taskContext = TaskContext(
+            taskTitle: fallbackTitle,
+            stage: .planning,
+            stepIndex: 0,
+            stepTotal: 0,
+            plan: [],
+            done: [],
+            current: "",
+            expectedAction: "Prepare a plan.",
+            isPaused: false
+        )
+    }
+
+    private func loadResolvedInvariants(for chat: Chat) -> [AnyInvariant] {
+        if let override = chat.invariantsOverride {
+            return override
+        }
+        guard let projectId = chat.projectId,
+              let project = try? projectStore.loadProject(id: projectId) else {
+            return []
+        }
+        return project.invariants
     }
 
     private func tokenCountModeFromSettings() -> TokenCountMode {
@@ -863,6 +1032,8 @@ final class ChatAgent {
 
 private struct AgentState {
     var turnNumber: Int = 0
+    var planApproved: Bool = false
+    var finishApproved: Bool = false
 }
 
 private struct FallbackTokenCounter: TokenCounter {

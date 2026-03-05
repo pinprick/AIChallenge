@@ -89,6 +89,7 @@ struct Project: Codable, Identifiable {
     var name: String
     var details: String
     var workingMemory: WorkingMemory
+    var invariants: [AnyInvariant]
     var defaultWorkingMemoryMode: WorkingMemoryMode
     var defaultLongTermMemoryMode: LongTermMemoryMode
     let createdAt: Date
@@ -99,6 +100,7 @@ struct Project: Codable, Identifiable {
         name: String,
         details: String = "",
         workingMemory: WorkingMemory = .init(),
+        invariants: [AnyInvariant] = [],
         defaultWorkingMemoryMode: WorkingMemoryMode = .summaryOnly,
         defaultLongTermMemoryMode: LongTermMemoryMode = .profileOnly,
         createdAt: Date = Date(),
@@ -108,10 +110,36 @@ struct Project: Codable, Identifiable {
         self.name = name
         self.details = details
         self.workingMemory = workingMemory
+        self.invariants = invariants
         self.defaultWorkingMemoryMode = defaultWorkingMemoryMode
         self.defaultLongTermMemoryMode = defaultLongTermMemoryMode
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case details
+        case workingMemory
+        case invariants
+        case defaultWorkingMemoryMode
+        case defaultLongTermMemoryMode
+        case createdAt
+        case updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        details = try container.decodeIfPresent(String.self, forKey: .details) ?? ""
+        workingMemory = try container.decodeIfPresent(WorkingMemory.self, forKey: .workingMemory) ?? .init()
+        invariants = try container.decodeIfPresent([AnyInvariant].self, forKey: .invariants) ?? []
+        defaultWorkingMemoryMode = try container.decodeIfPresent(WorkingMemoryMode.self, forKey: .defaultWorkingMemoryMode) ?? .summaryOnly
+        defaultLongTermMemoryMode = try container.decodeIfPresent(LongTermMemoryMode.self, forKey: .defaultLongTermMemoryMode) ?? .profileOnly
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
     }
 }
 

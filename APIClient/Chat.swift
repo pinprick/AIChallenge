@@ -7,6 +7,12 @@ struct Chat: Codable, Identifiable {
     var turns: [TurnRecord]
     var summaryBlocks: [SummaryBlock]
     var benchmarkEntries: [BenchmarkEntry]
+    var taskContext: TaskContext?
+    var planArtifact: PlanArtifact?
+    var executionArtifact: ExecutionArtifact?
+    var validationArtifact: ValidationArtifact?
+    var invariantsOverride: [AnyInvariant]?
+    var invariantViolations: [InvariantViolation]
     var projectId: UUID?
     var workingMemoryModeOverride: WorkingMemoryMode?
     var longTermMemoryModeOverride: LongTermMemoryMode?
@@ -23,6 +29,12 @@ struct Chat: Codable, Identifiable {
         turns: [TurnRecord] = [],
         summaryBlocks: [SummaryBlock] = [],
         benchmarkEntries: [BenchmarkEntry] = [],
+        taskContext: TaskContext? = nil,
+        planArtifact: PlanArtifact? = nil,
+        executionArtifact: ExecutionArtifact? = nil,
+        validationArtifact: ValidationArtifact? = nil,
+        invariantsOverride: [AnyInvariant]? = nil,
+        invariantViolations: [InvariantViolation] = [],
         projectId: UUID? = nil,
         workingMemoryModeOverride: WorkingMemoryMode? = nil,
         longTermMemoryModeOverride: LongTermMemoryMode? = nil,
@@ -38,6 +50,12 @@ struct Chat: Codable, Identifiable {
         self.turns = turns
         self.summaryBlocks = summaryBlocks
         self.benchmarkEntries = benchmarkEntries
+        self.taskContext = taskContext
+        self.planArtifact = planArtifact
+        self.executionArtifact = executionArtifact
+        self.validationArtifact = validationArtifact
+        self.invariantsOverride = invariantsOverride
+        self.invariantViolations = invariantViolations
         self.projectId = projectId
         self.workingMemoryModeOverride = workingMemoryModeOverride
         self.longTermMemoryModeOverride = longTermMemoryModeOverride
@@ -55,6 +73,12 @@ struct Chat: Codable, Identifiable {
         case turns
         case summaryBlocks
         case benchmarkEntries
+        case taskContext
+        case planArtifact
+        case executionArtifact
+        case validationArtifact
+        case invariantsOverride
+        case invariantViolations
         case projectId
         case workingMemoryModeOverride
         case longTermMemoryModeOverride
@@ -74,6 +98,12 @@ struct Chat: Codable, Identifiable {
         turns = try container.decodeIfPresent([TurnRecord].self, forKey: .turns) ?? []
         summaryBlocks = try container.decodeIfPresent([SummaryBlock].self, forKey: .summaryBlocks) ?? []
         benchmarkEntries = try container.decodeIfPresent([BenchmarkEntry].self, forKey: .benchmarkEntries) ?? []
+        taskContext = try container.decodeIfPresent(TaskContext.self, forKey: .taskContext)
+        planArtifact = try container.decodeIfPresent(PlanArtifact.self, forKey: .planArtifact)
+        executionArtifact = try container.decodeIfPresent(ExecutionArtifact.self, forKey: .executionArtifact)
+        validationArtifact = try container.decodeIfPresent(ValidationArtifact.self, forKey: .validationArtifact)
+        invariantsOverride = try container.decodeIfPresent([AnyInvariant].self, forKey: .invariantsOverride)
+        invariantViolations = try container.decodeIfPresent([InvariantViolation].self, forKey: .invariantViolations) ?? []
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
         workingMemoryModeOverride = try container.decodeIfPresent(WorkingMemoryMode.self, forKey: .workingMemoryModeOverride)
         longTermMemoryModeOverride = try container.decodeIfPresent(LongTermMemoryMode.self, forKey: .longTermMemoryModeOverride)

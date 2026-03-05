@@ -25,6 +25,10 @@ struct ChatDetailView: View {
 
     var body: some View {
         VStack(spacing: 12) {
+            if let task = agent?.taskContext {
+                taskPanel(task)
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(messages) { message in
@@ -121,6 +125,22 @@ struct ChatDetailView: View {
                     Button("Inspector") {
                         buildPromptInspector()
                     }
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    ChatInvariantsOverrideView(chatId: chatId, store: store, projectStore: projectStore)
+                } label: {
+                    Text("Invariants")
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink {
+                    TaskArtifactsView(chatId: chatId, store: store)
+                } label: {
+                    Text("Artifacts")
                 }
             }
 
@@ -255,6 +275,64 @@ struct ChatDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func taskPanel(_ task: TaskContext) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Task: \(task.stage.rawValue.capitalized)")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("Step \(stageProgressText(for: task.stage))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if task.isPaused {
+                    Text("Paused")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.2))
+                        .clipShape(Capsule())
+                }
+            }
+            Text(task.expectedAction.isEmpty ? "No expected action." : task.expectedAction)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                if task.isPaused {
+                    Button("Resume") { resumeTask() }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("Pause") { pauseTask() }
+                        .buttonStyle(.bordered)
+                }
+                if task.stage == .planning && task.isPlanComplete {
+                    Button("Approve Plan") { approvePlan() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if task.stage == .validation && task.validationDecision?.lowercased() == "pass" {
+                    Button("Finish") { finishTask() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            if let violations = agent?.invariantViolations, !violations.isEmpty {
+                Text("Invariant conflicts: \(violations.count)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func stageProgressText(for stage: TaskStage) -> String {
+        let allStages: [TaskStage] = [.planning, .execution, .validation, .done]
+        let current = (allStages.firstIndex(of: stage) ?? 0) + 1
+        return "\(current)/\(allStages.count)"
+    }
+
     private func loadChat() {
         do {
             let chat = try store.loadChat(id: chatId)
@@ -322,14 +400,80 @@ struct ChatDetailView: View {
         let pending = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingMessage = pending.isEmpty ? nil : Message(chatId: chatId, role: .user, content: pending)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
+        let stagePrompt = agent.taskContext.map { StagePromptFactory.prompt(for: $0.stage) }
+        let baseInstructions = [AppSettings.instructionPreset().instructionsString, stagePrompt]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
         let assembled = assembler.assemble(
             chat: agent.chat,
             sessionMessages: agent.messages,
             currentUserMessage: pendingMessage,
-            baseInstructions: AppSettings.instructionPreset().instructionsString
+            baseInstructions: baseInstructions.isEmpty ? nil : baseInstructions,
+            taskContext: agent.taskContext,
+            planArtifact: agent.planArtifact,
+            executionArtifact: agent.executionArtifact,
+            validationArtifact: agent.validationArtifact,
+            invariants: resolvedInvariants(for: agent.chat)
         )
         let modes = resolvedModes(for: agent.chat)
         promptInspectorPayload = (assembled, modes.wm, modes.lt)
+    }
+
+    private func pauseTask() {
+        do {
+            try agent?.pauseTask()
+            refreshChatState()
+        } catch {
+            errorMessage = "Failed to pause task."
+        }
+    }
+
+    private func resumeTask() {
+        do {
+            try agent?.resumeTask()
+            refreshChatState()
+        } catch {
+            errorMessage = "Failed to resume task."
+        }
+    }
+
+    private func approvePlan() {
+        do {
+            try agent?.approvePlan()
+            refreshChatState()
+        } catch {
+            errorMessage = "Failed to approve plan."
+        }
+    }
+
+    private func finishTask() {
+        do {
+            try agent?.finishTask()
+            refreshChatState()
+        } catch {
+            errorMessage = "Failed to finish task."
+        }
+    }
+
+    private func refreshChatState() {
+        guard let current = agent else { return }
+        messages = current.messages
+        chatTitle = current.title
+        latestTurn = current.turns.last
+        buildPromptInspector()
+        onChatChanged()
+    }
+
+    private func resolvedInvariants(for chat: Chat) -> [AnyInvariant] {
+        if let override = chat.invariantsOverride {
+            return override
+        }
+        guard let projectId = chat.projectId,
+              let project = try? projectStore.loadProject(id: projectId) else {
+            return []
+        }
+        return project.invariants
     }
 
     private func resolvedModes(for chat: Chat) -> (wm: WorkingMemoryMode, lt: LongTermMemoryMode) {

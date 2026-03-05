@@ -138,6 +138,9 @@ struct ProjectDetailView: View {
                     NavigationLink("Working memory") {
                         WorkingMemoryEditorView(projectId: projectId, projectStore: projectStore)
                     }
+                    NavigationLink("Invariants") {
+                        ProjectInvariantsEditorView(projectId: projectId, projectStore: projectStore)
+                    }
                 }
 
                 Section("Chats in Project") {
