@@ -202,16 +202,58 @@ struct StackOnlyInvariant: Invariant, Codable {
     }
 }
 
+struct GenericTextInvariant: Invariant, Codable {
+    let id: String
+    var name: String
+    var description: String
+    var forbiddenKeywords: [String]
+    var requiredKeywords: [String]
+
+    init(
+        id: String = UUID().uuidString,
+        name: String,
+        description: String,
+        forbiddenKeywords: [String],
+        requiredKeywords: [String]
+    ) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.forbiddenKeywords = forbiddenKeywords
+        self.requiredKeywords = requiredKeywords
+    }
+
+    func check(responseText: String) -> Bool {
+        let lowered = responseText.lowercased()
+        let forbiddenFound = forbiddenKeywords.contains { keyword in
+            !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            lowered.contains(keyword.lowercased())
+        }
+        if forbiddenFound {
+            return false
+        }
+
+        let missingRequired = requiredKeywords.contains { keyword in
+            let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty { return false }
+            return !lowered.contains(trimmed.lowercased())
+        }
+        return !missingRequired
+    }
+}
+
 enum AnyInvariant: Codable, Identifiable {
     case maxDeps(MaxDepsInvariant)
     case noBannedWords(NoBannedWordsInvariant)
     case stackOnly(StackOnlyInvariant)
+    case genericText(GenericTextInvariant)
 
     var id: String {
         switch self {
         case .maxDeps(let value): return value.id
         case .noBannedWords(let value): return value.id
         case .stackOnly(let value): return value.id
+        case .genericText(let value): return value.id
         }
     }
 
@@ -220,6 +262,11 @@ enum AnyInvariant: Codable, Identifiable {
         case .maxDeps(let value): return value.description
         case .noBannedWords(let value): return value.description
         case .stackOnly(let value): return value.description
+        case .genericText(let value):
+            let forbidden = value.forbiddenKeywords.isEmpty ? nil : "forbidden: \(value.forbiddenKeywords.joined(separator: ", "))"
+            let required = value.requiredKeywords.isEmpty ? nil : "required: \(value.requiredKeywords.joined(separator: ", "))"
+            let details = [forbidden, required].compactMap { $0 }.joined(separator: "; ")
+            return details.isEmpty ? "[\(value.name)] \(value.description)" : "[\(value.name)] \(value.description) (\(details))"
         }
     }
 
@@ -228,6 +275,7 @@ enum AnyInvariant: Codable, Identifiable {
         case .maxDeps(let value): return value.check(responseText: responseText)
         case .noBannedWords(let value): return value.check(responseText: responseText)
         case .stackOnly(let value): return value.check(responseText: responseText)
+        case .genericText(let value): return value.check(responseText: responseText)
         }
     }
 
@@ -240,6 +288,7 @@ enum AnyInvariant: Codable, Identifiable {
         case maxDeps
         case noBannedWords
         case stackOnly
+        case genericText
     }
 
     init(from decoder: Decoder) throws {
@@ -252,6 +301,8 @@ enum AnyInvariant: Codable, Identifiable {
             self = .noBannedWords(try container.decode(NoBannedWordsInvariant.self, forKey: .payload))
         case .stackOnly:
             self = .stackOnly(try container.decode(StackOnlyInvariant.self, forKey: .payload))
+        case .genericText:
+            self = .genericText(try container.decode(GenericTextInvariant.self, forKey: .payload))
         }
     }
 
@@ -266,6 +317,9 @@ enum AnyInvariant: Codable, Identifiable {
             try container.encode(value, forKey: .payload)
         case .stackOnly(let value):
             try container.encode(Kind.stackOnly, forKey: .type)
+            try container.encode(value, forKey: .payload)
+        case .genericText(let value):
+            try container.encode(Kind.genericText, forKey: .type)
             try container.encode(value, forKey: .payload)
         }
     }

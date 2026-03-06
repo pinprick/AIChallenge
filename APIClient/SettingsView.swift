@@ -18,6 +18,7 @@ struct SettingsView: View {
     @State private var tokenCounterMode: AppSettings.TokenCounterModeSetting = .remotePreflight
     @State private var overflowSendMode: AppSettings.OverflowSendModeSetting = .blockBeforeSend
     @State private var verboseLogging: Bool = false
+    @State private var invariantEnforcementMode: AppSettings.InvariantEnforcementMode = .promptAndValidation
     @State private var contextCompressionEnabled: Bool = true
     @State private var keepLastN: Int = 14
     @State private var summarizeChunkSize: Int = 10
@@ -152,6 +153,19 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section(header: Text("Invariants")) {
+                Picker("Invariant enforcement mode", selection: $invariantEnforcementMode) {
+                    ForEach(AppSettings.InvariantEnforcementMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                Text("Prompt + Validation: adds anti-echo refusal guidance. Validation Only: keeps invariants in prompt but disables extra refusal-policy instructions.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section(header: Text("Context Compression")) {
                 Toggle("Enable Compression", isOn: $contextCompressionEnabled)
 
@@ -256,6 +270,9 @@ struct SettingsView: View {
         .onChange(of: verboseLogging) { newValue in
             AppSettings.setVerboseLogging(newValue)
         }
+        .onChange(of: invariantEnforcementMode) { newValue in
+            AppSettings.setInvariantEnforcementMode(newValue)
+        }
         .onChange(of: contextCompressionEnabled) { newValue in
             AppSettings.setContextCompressionEnabled(newValue)
         }
@@ -343,6 +360,7 @@ struct SettingsView: View {
         tokenCounterMode = AppSettings.tokenCounterMode()
         overflowSendMode = AppSettings.overflowSendMode()
         verboseLogging = AppSettings.verboseLogging()
+        invariantEnforcementMode = AppSettings.invariantEnforcementMode()
         contextCompressionEnabled = AppSettings.contextCompressionEnabled()
         keepLastN = AppSettings.keepLastN()
         summarizeChunkSize = AppSettings.summarizeChunkSize()

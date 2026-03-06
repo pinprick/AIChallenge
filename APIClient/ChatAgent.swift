@@ -84,6 +84,8 @@ final class ChatAgent {
 
         let mode = tokenCountModeFromSettings()
         let counter: any TokenCounter = mode == .remotePreflight ? remoteTokenCounter : localTokenCounter
+        let verboseEnabled = AppSettings.verboseLogging()
+        let invariantEnforcementMode = AppSettings.invariantEnforcementMode()
 
         ensureTaskContext()
         if chat.taskContext?.isPaused == true {
@@ -126,7 +128,8 @@ final class ChatAgent {
             planArtifact: workingChat.planArtifact,
             executionArtifact: workingChat.executionArtifact,
             validationArtifact: workingChat.validationArtifact,
-            invariants: resolvedInvariants
+            invariants: resolvedInvariants,
+            invariantEnforcementMode: invariantEnforcementMode
         )
         let requestMessagesForSend = assembledFull.messages
 
@@ -143,7 +146,8 @@ final class ChatAgent {
             planArtifact: chat.planArtifact,
             executionArtifact: chat.executionArtifact,
             validationArtifact: chat.validationArtifact,
-            invariants: resolvedInvariants
+            invariants: resolvedInvariants,
+            invariantEnforcementMode: invariantEnforcementMode
         )
         let historyMessagesForMetrics = assembledHistory.messages
 
@@ -188,11 +192,14 @@ final class ChatAgent {
 
         let timestamp = Date()
 
-        let modes = resolvedMemoryModes(for: workingChat)
-        print("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) wm_mode=\(modes.wm.title) lt_mode=\(modes.lt.title) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
-        print("🧠 Task stage=\(workingChat.taskContext?.stage.rawValue ?? "-") paused=\(workingChat.taskContext?.isPaused ?? false) invariants=\(resolvedInvariants.count)")
-        print("🧠 Prompt sections tokens=\(assembledFull.sections.map { "\($0.id):\($0.tokenEstimate)" }.joined(separator: ", ")) total≈\(assembledFull.totalTokenEstimate)")
-        print("🧠 prompt_before_send=\n\(requestInputDump)")
+        if verboseEnabled {
+            let modes = resolvedMemoryModes(for: workingChat)
+            verboseLog("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) wm_mode=\(modes.wm.title) lt_mode=\(modes.lt.title) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
+            verboseLog("🧠 Task stage=\(workingChat.taskContext?.stage.rawValue ?? "-") paused=\(workingChat.taskContext?.isPaused ?? false) invariants=\(resolvedInvariants.count)")
+            verboseLog("🧠 invariant_enforcement_mode=\(invariantEnforcementMode.rawValue)")
+            verboseLog("🧠 Prompt sections tokens=\(assembledFull.sections.map { "\($0.id):\($0.tokenEstimate)" }.joined(separator: ", ")) total≈\(assembledFull.totalTokenEstimate)")
+            verboseLog("🧠 prompt_before_send=\n\(requestInputDump)")
+        }
 
         if AgentPreflightPlanner.shouldBlock(overflowPlanned: overflowPlanned, handling: effectiveOverflowHandling) {
             let description = "Planned input tokens \(plannedInputTokens) exceed model context limit \(contextLimit ?? -1)."
@@ -236,14 +243,24 @@ final class ChatAgent {
                 model: modelName,
                 options: options
             )
+            verboseLog("🧠 raw_llm_response=\n\(response.text)")
             let invariantsEngine = InvariantsEngine()
             var violations = invariantsEngine.violations(for: response.text, invariants: resolvedInvariants)
+            verboseLog("🧠 invariant_violations=\(violations.isEmpty ? "none" : violations.map(\.description).joined(separator: " | "))")
             if !violations.isEmpty {
                 let retrySystemMessage = Message(
                     role: .system,
                     content: invariantsEngine.violationsInstruction(violations)
                 )
                 let retryMessages = requestMessagesForSend + [retrySystemMessage]
+                if verboseEnabled {
+                    let retryDump = makeRequestInputDump(
+                        modelName: modelName,
+                        instructions: options.instructions,
+                        messages: retryMessages
+                    )
+                    verboseLog("🧠 retry_prompt_before_send=\n\(retryDump)")
+                }
                 do {
                     let retried = try await client.sendConversation(
                         messages: retryMessages,
@@ -251,7 +268,9 @@ final class ChatAgent {
                         model: modelName,
                         options: options
                     )
+                    verboseLog("🧠 retry_raw_llm_response=\n\(retried.text)")
                     let retryViolations = invariantsEngine.violations(for: retried.text, invariants: resolvedInvariants)
+                    verboseLog("🧠 retry_invariant_violations=\(retryViolations.isEmpty ? "none" : retryViolations.map(\.description).joined(separator: " | "))")
                     if retryViolations.isEmpty {
                         response = retried
                         violations = []
@@ -284,6 +303,11 @@ final class ChatAgent {
                     executionArtifact: &executionArtifact,
                     validationArtifact: &validationArtifact
                 )
+                if applyResult.parseFailed {
+                    verboseLog("🧠 parse_error=\(applyResult.parseError ?? "unknown")")
+                } else {
+                    verboseLog("🧠 parsed_stage_output=stage=\(task.stage.rawValue) expected_action=\(task.expectedAction) step=\(task.stepIndex)/\(task.stepTotal) plan_complete=\(task.isPlanComplete) ready_for_validation=\(task.isReadyForValidation) decision=\(task.validationDecision ?? "-")")
+                }
 
                 if applyResult.parseFailed {
                     state.planApproved = false
@@ -1010,6 +1034,11 @@ final class ChatAgent {
 //        print("⚠️ Agent assertion warning: \(text)")
         #endif
 //        print("⚠️ Agent warning: \(text)")
+    }
+
+    private func verboseLog(_ text: String) {
+        guard AppSettings.verboseLogging() else { return }
+        print(text)
     }
 
     private static func benchmarkScenario12Messages() -> [String] {

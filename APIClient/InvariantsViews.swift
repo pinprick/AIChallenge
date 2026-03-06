@@ -6,6 +6,7 @@ struct ProjectInvariantsEditorView: View {
 
     @State private var project: Project?
     @State private var errorMessage: String?
+    @State private var editingGeneric: GenericTextInvariantDraft?
 
     var body: some View {
         List {
@@ -17,8 +18,17 @@ struct ProjectInvariantsEditorView: View {
                     } else {
                         ForEach(Array(project.invariants.enumerated()), id: \.offset) { index, invariant in
                             HStack {
-                                Text(invariant.description)
-                                    .font(.subheadline)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(invariantTitle(invariant))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(invariant.description)
+                                        .font(.subheadline)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    editGenericIfNeeded(invariant: invariant, index: index)
+                                }
                                 Spacer()
                                 Button(role: .destructive) {
                                     remove(at: index)
@@ -40,6 +50,9 @@ struct ProjectInvariantsEditorView: View {
                     Button("StackOnly (swift, swiftui, ios)") {
                         add(.stackOnly(StackOnlyInvariant(allowed: ["swift", "swiftui", "ios"])))
                     }
+                    Button("Generic text invariant") {
+                        editingGeneric = GenericTextInvariantDraft(index: nil)
+                    }
                 }
             }
         }
@@ -52,6 +65,13 @@ struct ProjectInvariantsEditorView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
+        }
+        .sheet(item: $editingGeneric) { draft in
+            GenericTextInvariantEditorSheet(
+                draft: draft,
+                onSave: { saveGenericDraft($0) },
+                onCancel: { editingGeneric = nil }
+            )
         }
     }
 
@@ -87,6 +107,45 @@ struct ProjectInvariantsEditorView: View {
             errorMessage = "Failed to remove invariant."
         }
     }
+
+    private func editGenericIfNeeded(invariant: AnyInvariant, index: Int) {
+        guard case .genericText(let value) = invariant else { return }
+        editingGeneric = GenericTextInvariantDraft(
+            index: index,
+            invariantId: value.id,
+            name: value.name,
+            invariantDescription: value.description,
+            forbiddenKeywords: value.forbiddenKeywords.joined(separator: ", "),
+            requiredKeywords: value.requiredKeywords.joined(separator: ", ")
+        )
+    }
+
+    private func saveGenericDraft(_ draft: GenericTextInvariantDraft) {
+        guard var project else { return }
+        let invariant = AnyInvariant.genericText(
+            GenericTextInvariant(
+                id: draft.invariantId,
+                name: draft.normalizedName,
+                description: draft.normalizedDescription,
+                forbiddenKeywords: draft.parsedForbiddenKeywords,
+                requiredKeywords: draft.parsedRequiredKeywords
+            )
+        )
+
+        if let index = draft.index, index >= 0, index < project.invariants.count {
+            project.invariants[index] = invariant
+        } else {
+            project.invariants.append(invariant)
+        }
+        project.updatedAt = Date()
+        do {
+            try projectStore.saveProject(project)
+            self.project = project
+            editingGeneric = nil
+        } catch {
+            errorMessage = "Failed to save generic invariant."
+        }
+    }
 }
 
 struct ChatInvariantsOverrideView: View {
@@ -97,6 +156,7 @@ struct ChatInvariantsOverrideView: View {
     @State private var chat: Chat?
     @State private var useOverride: Bool = false
     @State private var errorMessage: String?
+    @State private var editingGeneric: GenericTextInvariantDraft?
 
     var body: some View {
         List {
@@ -120,7 +180,18 @@ struct ChatInvariantsOverrideView: View {
                     } else {
                         ForEach(Array(invariants.enumerated()), id: \.offset) { index, invariant in
                             HStack {
-                                Text(invariant.description)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(invariantTitle(invariant))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(invariant.description)
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if useOverride {
+                                        editGenericIfNeeded(invariant: invariant, index: index)
+                                    }
+                                }
                                 Spacer()
                                 if useOverride {
                                     Button(role: .destructive) {
@@ -145,6 +216,9 @@ struct ChatInvariantsOverrideView: View {
                         Button("StackOnly (swift, swiftui, ios)") {
                             addOverride(.stackOnly(StackOnlyInvariant(allowed: ["swift", "swiftui", "ios"])))
                         }
+                        Button("Generic text invariant") {
+                            editingGeneric = GenericTextInvariantDraft(index: nil)
+                        }
                     }
                 }
             }
@@ -158,6 +232,13 @@ struct ChatInvariantsOverrideView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
+        }
+        .sheet(item: $editingGeneric) { draft in
+            GenericTextInvariantEditorSheet(
+                draft: draft,
+                onSave: { saveOverrideGenericDraft($0) },
+                onCancel: { editingGeneric = nil }
+            )
         }
     }
 
@@ -211,6 +292,40 @@ struct ChatInvariantsOverrideView: View {
         persist(chat)
     }
 
+    private func editGenericIfNeeded(invariant: AnyInvariant, index: Int) {
+        guard case .genericText(let value) = invariant else { return }
+        editingGeneric = GenericTextInvariantDraft(
+            index: index,
+            invariantId: value.id,
+            name: value.name,
+            invariantDescription: value.description,
+            forbiddenKeywords: value.forbiddenKeywords.joined(separator: ", "),
+            requiredKeywords: value.requiredKeywords.joined(separator: ", ")
+        )
+    }
+
+    private func saveOverrideGenericDraft(_ draft: GenericTextInvariantDraft) {
+        guard var chat else { return }
+        var values = chat.invariantsOverride ?? []
+        let invariant = AnyInvariant.genericText(
+            GenericTextInvariant(
+                id: draft.invariantId,
+                name: draft.normalizedName,
+                description: draft.normalizedDescription,
+                forbiddenKeywords: draft.parsedForbiddenKeywords,
+                requiredKeywords: draft.parsedRequiredKeywords
+            )
+        )
+        if let index = draft.index, index >= 0, index < values.count {
+            values[index] = invariant
+        } else {
+            values.append(invariant)
+        }
+        chat.invariantsOverride = values
+        persist(chat)
+        editingGeneric = nil
+    }
+
     private func persist(_ updated: Chat) {
         var chatToSave = updated
         chatToSave.updatedAt = Date()
@@ -219,6 +334,100 @@ struct ChatInvariantsOverrideView: View {
             chat = chatToSave
         } catch {
             errorMessage = "Failed to save chat invariants."
+        }
+    }
+}
+
+private func invariantTitle(_ invariant: AnyInvariant) -> String {
+    switch invariant {
+    case .maxDeps:
+        return "MaxDeps"
+    case .noBannedWords:
+        return "NoBannedWords"
+    case .stackOnly:
+        return "StackOnly"
+    case .genericText:
+        return "GenericText"
+    }
+}
+
+private struct GenericTextInvariantDraft: Identifiable {
+    let token = UUID()
+    var index: Int?
+    var invariantId: String
+    var name: String
+    var invariantDescription: String
+    var forbiddenKeywords: String
+    var requiredKeywords: String
+
+    init(
+        index: Int?,
+        invariantId: String = UUID().uuidString,
+        name: String = "Custom invariant",
+        invariantDescription: String = "Custom keyword policy",
+        forbiddenKeywords: String = "",
+        requiredKeywords: String = ""
+    ) {
+        self.index = index
+        self.invariantId = invariantId
+        self.name = name
+        self.invariantDescription = invariantDescription
+        self.forbiddenKeywords = forbiddenKeywords
+        self.requiredKeywords = requiredKeywords
+    }
+
+    var normalizedName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Custom invariant" : trimmed
+    }
+
+    var normalizedDescription: String {
+        let trimmed = invariantDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Custom keyword policy" : trimmed
+    }
+
+    var parsedForbiddenKeywords: [String] {
+        keywords(from: forbiddenKeywords)
+    }
+
+    var parsedRequiredKeywords: [String] {
+        keywords(from: requiredKeywords)
+    }
+
+    private func keywords(from line: String) -> [String] {
+        line
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    var id: UUID {
+        token
+    }
+}
+
+private struct GenericTextInvariantEditorSheet: View {
+    @State var draft: GenericTextInvariantDraft
+    let onSave: (GenericTextInvariantDraft) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Name", text: $draft.name)
+                TextField("Description", text: $draft.invariantDescription, axis: .vertical)
+                TextField("Forbidden keywords (comma-separated)", text: $draft.forbiddenKeywords, axis: .vertical)
+                TextField("Required keywords (comma-separated)", text: $draft.requiredKeywords, axis: .vertical)
+            }
+            .navigationTitle("Generic Invariant")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { onCancel() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Save") { onSave(draft) }
+                }
+            }
         }
     }
 }

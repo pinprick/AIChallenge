@@ -13,7 +13,8 @@ struct PromptAssembler {
         planArtifact: PlanArtifact? = nil,
         executionArtifact: ExecutionArtifact? = nil,
         validationArtifact: ValidationArtifact? = nil,
-        invariants: [AnyInvariant] = []
+        invariants: [AnyInvariant] = [],
+        invariantEnforcementMode: AppSettings.InvariantEnforcementMode = .promptAndValidation
     ) -> AssembledPrompt {
         let trimmedBase = baseInstructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let project = loadProject(chat.projectId)
@@ -51,8 +52,12 @@ struct PromptAssembler {
             messages.append(Message(role: .system, content: "[TASK_STATE]\n\(taskSection)"))
         }
 
-        if let invariantSection = renderInvariants(invariants), !invariantSection.isEmpty {
-            sections.append(makeSection(id: "invariants", title: "INVARIANTS", content: invariantSection))
+        if let invariantSection = renderInvariants(invariants, mode: invariantEnforcementMode), !invariantSection.isEmpty {
+            sections.append(makeSection(
+                id: "invariants",
+                title: "INVARIANTS (\(invariantEnforcementMode.title))",
+                content: invariantSection
+            ))
             messages.append(Message(role: .system, content: "[INVARIANTS]\n\(invariantSection)"))
         }
 
@@ -152,15 +157,55 @@ struct PromptAssembler {
         return parts.joined(separator: "\n\n")
     }
 
-    private func renderInvariants(_ invariants: [AnyInvariant]) -> String? {
+    private func renderInvariants(_ invariants: [AnyInvariant], mode: AppSettings.InvariantEnforcementMode) -> String? {
         guard !invariants.isEmpty else { return nil }
         let lines = invariants.map { "- \($0.description)" }.joined(separator: "\n")
+        let forbiddenKeywords = extractForbiddenKeywords(from: invariants)
+        let antiEchoInstruction = mode == .promptAndValidation ? """
+Refusal policy:
+- If a user asks for forbidden technology, architecture, or keyword, refuse the request without repeating forbidden keywords verbatim.
+- Use generic wording such as: "I cannot propose a solution that violates the current invariant."
+- Do not echo forbidden keywords from user input.
+- Do not quote forbidden keywords from invariants in the final answer.
+- Suggest a compliant alternative when possible.
+""" : ""
+        let forbiddenHandlingBlock: String
+        if forbiddenKeywords.isEmpty || mode == .validationOnly {
+            forbiddenHandlingBlock = ""
+        } else {
+            forbiddenHandlingBlock = """
+
+[FORBIDDEN_KEYWORDS_HANDLING]
+When refusing, do not repeat any of these forbidden keywords:
+\(forbiddenKeywords.map { "- \($0)" }.joined(separator: "\n"))
+Use generic wording instead.
+"""
+        }
+        let modeLine = "Enforcement mode: \(mode.title)"
         return """
+\(modeLine)
+
 Hard rules:
 \(lines)
 
 Violation is forbidden.
+\(antiEchoInstruction)\(forbiddenHandlingBlock)
 """
+    }
+
+    private func extractForbiddenKeywords(from invariants: [AnyInvariant]) -> [String] {
+        var keywords: [String] = []
+        for invariant in invariants {
+            switch invariant {
+            case .noBannedWords(let value):
+                keywords.append(contentsOf: value.banned)
+            case .genericText(let value):
+                keywords.append(contentsOf: value.forbiddenKeywords)
+            default:
+                continue
+            }
+        }
+        return Array(Set(keywords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
     }
 
     private func makeSection(id: String, title: String, content: String) -> PromptSection {

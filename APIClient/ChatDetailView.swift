@@ -414,7 +414,8 @@ struct ChatDetailView: View {
             planArtifact: agent.planArtifact,
             executionArtifact: agent.executionArtifact,
             validationArtifact: agent.validationArtifact,
-            invariants: resolvedInvariants(for: agent.chat)
+            invariants: resolvedInvariants(for: agent.chat),
+            invariantEnforcementMode: AppSettings.invariantEnforcementMode()
         )
         let modes = resolvedModes(for: agent.chat)
         promptInspectorPayload = (assembled, modes.wm, modes.lt)

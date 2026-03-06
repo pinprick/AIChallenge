@@ -89,6 +89,22 @@ struct AppSettings {
         case allowSendToShowBreak
     }
 
+    enum InvariantEnforcementMode: String, CaseIterable, Identifiable {
+        case promptAndValidation
+        case validationOnly
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .promptAndValidation:
+                return "Prompt + Validation"
+            case .validationOnly:
+                return "Validation Only"
+            }
+        }
+    }
+
     private static let defaults = UserDefaults.standard
 
     private enum Keys {
@@ -107,6 +123,7 @@ struct AppSettings {
         static let summaryMaxTokens = "app_summary_max_tokens"
         static let contextStrategyKind = "app_context_strategy_kind"
         static let contextWindowSize = "app_context_window_size"
+        static let invariantEnforcementMode = "app_invariant_enforcement_mode"
     }
 
     // MARK: - Output format
@@ -323,6 +340,20 @@ struct AppSettings {
 
     static func setContextWindowSize(_ value: Int) {
         defaults.set(max(6, min(30, value)), forKey: Keys.contextWindowSize)
+    }
+
+    // MARK: - Invariant enforcement mode
+
+    static func invariantEnforcementMode() -> InvariantEnforcementMode {
+        if let raw = defaults.string(forKey: Keys.invariantEnforcementMode),
+           let value = InvariantEnforcementMode(rawValue: raw) {
+            return value
+        }
+        return .promptAndValidation
+    }
+
+    static func setInvariantEnforcementMode(_ mode: InvariantEnforcementMode) {
+        defaults.set(mode.rawValue, forKey: Keys.invariantEnforcementMode)
     }
 }
 

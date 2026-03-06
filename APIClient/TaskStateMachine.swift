@@ -13,9 +13,11 @@ struct StageApplyResult {
 struct InvariantsEngine {
     func violations(for text: String, invariants: [AnyInvariant]) -> [InvariantViolation] {
         invariants.compactMap { invariant in
-            invariant.check(responseText: text)
-                ? nil
-                : InvariantViolation(id: invariant.id, description: invariant.description)
+            guard !invariant.check(responseText: text) else { return nil }
+            return InvariantViolation(
+                id: invariant.id,
+                description: violationDescription(for: invariant, text: text)
+            )
         }
     }
 
@@ -27,6 +29,33 @@ struct InvariantsEngine {
 
 Fix the answer to satisfy invariants. Output JSON only.
 """
+    }
+
+    private func violationDescription(for invariant: AnyInvariant, text: String) -> String {
+        switch invariant {
+        case .genericText(let value):
+            let lowered = text.lowercased()
+            let foundForbidden = value.forbiddenKeywords.filter { keyword in
+                let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !trimmed.isEmpty && lowered.contains(trimmed.lowercased())
+            }
+            let missingRequired = value.requiredKeywords.filter { keyword in
+                let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !trimmed.isEmpty && !lowered.contains(trimmed.lowercased())
+            }
+
+            var parts: [String] = []
+            if !foundForbidden.isEmpty {
+                parts.append("forbidden found: \(foundForbidden.joined(separator: ", "))")
+            }
+            if !missingRequired.isEmpty {
+                parts.append("required missing: \(missingRequired.joined(separator: ", "))")
+            }
+            let details = parts.joined(separator: "; ")
+            return details.isEmpty ? invariant.description : "\(value.name): \(details)"
+        default:
+            return invariant.description
+        }
     }
 }
 
