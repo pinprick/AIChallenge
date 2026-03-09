@@ -24,6 +24,7 @@ final class ChatAgent {
     private let remoteTokenCounter: RemoteTokenCounter
     private let localTokenCounter: LocalTokenCounter
     private let contextCompressor: ContextCompressor
+    private let profileDetector: any TaskProfileDetecting
 
     var id: UUID { chat.id }
     var title: String { chat.title }
@@ -36,6 +37,8 @@ final class ChatAgent {
     var benchmarkEntries: [BenchmarkEntry] { chat.benchmarkEntries }
     var factsMemory: FactsMemory? { chat.factsMemory }
     var taskContext: TaskContext? { chat.taskContext }
+    var taskArtifacts: [TaskArtifact] { chat.taskArtifacts }
+    var lastRawJSONResponse: String? { chat.lastRawJSONResponse }
     var planArtifact: PlanArtifact? { chat.planArtifact }
     var executionArtifact: ExecutionArtifact? { chat.executionArtifact }
     var validationArtifact: ValidationArtifact? { chat.validationArtifact }
@@ -50,7 +53,8 @@ final class ChatAgent {
         projectStore: any ProjectStoreProtocol = LocalProjectStore.shared,
         userMemoryStore: any UserMemoryStoreProtocol = LocalUserMemoryStore.shared,
         apiKeyProvider: @escaping () -> String?,
-        contextCompressor: ContextCompressor = ContextCompressor()
+        contextCompressor: ContextCompressor = ContextCompressor(),
+        profileDetector: any TaskProfileDetecting = TaskProfileDetector()
     ) {
         self.chat = chat
         self.store = store
@@ -61,6 +65,7 @@ final class ChatAgent {
         self.remoteTokenCounter = RemoteTokenCounter(client: client, apiKeyProvider: apiKeyProvider)
         self.localTokenCounter = LocalTokenCounter()
         self.contextCompressor = contextCompressor
+        self.profileDetector = profileDetector
     }
 
     func send(
@@ -91,6 +96,7 @@ final class ChatAgent {
         if chat.taskContext?.isPaused == true {
             throw OpenAIClientError.apiError("Task is paused. Resume to continue.")
         }
+        await updateProfileForCurrentInput(trimmed)
 
         let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
         let historyBuilt = strategy.buildContext(conversation: chat, windowSize: windowSize)
@@ -111,13 +117,22 @@ final class ChatAgent {
             options: options
         )
         let resolvedInvariants = loadResolvedInvariants(for: workingChat)
-        let stagePrompt = workingChat.taskContext.map { StagePromptFactory.prompt(for: $0.stage) }
+        let stagePrompt = workingChat.taskContext.map {
+            StagePromptFactory.prompt(
+                for: $0.stage,
+                effectiveProfile: $0.effectiveProfile,
+                profileSource: $0.profileSelectionMode
+            )
+        }
+        let profileInstruction = workingChat.taskContext.map {
+            TaskProfileInstructionProvider.instruction(for: $0.effectiveProfile)
+        }
 
         let fullBuilt = strategy.buildContext(conversation: workingChat, windowSize: windowSize)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
         let fullBase = joinSystemBase(
             instructions: options.instructions,
-            systemParts: fullBuilt.systemParts + [stagePrompt].compactMap { $0 }
+            systemParts: fullBuilt.systemParts + [profileInstruction, stagePrompt].compactMap { $0 }
         )
         let assembledFull = assembler.assemble(
             chat: workingChat,
@@ -135,7 +150,7 @@ final class ChatAgent {
 
         let historyBase = joinSystemBase(
             instructions: options.instructions,
-            systemParts: historyBuilt.systemParts + [stagePrompt].compactMap { $0 }
+            systemParts: historyBuilt.systemParts + [profileInstruction, stagePrompt].compactMap { $0 }
         )
         let assembledHistory = assembler.assemble(
             chat: chat,
@@ -290,14 +305,33 @@ final class ChatAgent {
             }
 
             chat.invariantViolations = []
+            let parsedResponse = LLMResponseParser.parse(response.text)
+            if let rawJSON = parsedResponse.rawJSON {
+                chat.lastRawJSONResponse = rawJSON
+            }
+            let assistantVisibleText = parsedResponse.envelope?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                ? (parsedResponse.envelope?.message ?? response.text)
+                : response.text
+            let turnID = UUID()
 
             if var task = chat.taskContext {
+                if task.profileSelectionMode == .auto, let profile = parsedResponse.envelope?.profile {
+                    task.profileAutoDetected = profile
+                    task.profile = task.effectiveProfile
+                }
+                let mappedArtifacts = mapArtifacts(
+                    parsedResponse.envelope?.artifacts ?? [],
+                    stage: task.stage,
+                    turnID: turnID
+                )
+                chat.appendArtifactsDeduplicated(mappedArtifacts)
+
                 var planArtifact = chat.planArtifact
                 var executionArtifact = chat.executionArtifact
                 var validationArtifact = chat.validationArtifact
 
                 let applyResult = TaskStateMachine.applyModelOutput(
-                    responseText: response.text,
+                    responseText: parsedResponse.controlJSON ?? response.text,
                     task: &task,
                     planArtifact: &planArtifact,
                     executionArtifact: &executionArtifact,
@@ -338,7 +372,7 @@ final class ChatAgent {
             let assistantMessage = Message(
                 chatId: chat.id,
                 role: .assistant,
-                content: response.text,
+                content: assistantVisibleText,
                 inputTokens: response.usage.inputTokens,
                 outputTokens: response.usage.outputTokens,
                 totalTokens: response.usage.inputTokens + response.usage.outputTokens,
@@ -375,6 +409,7 @@ final class ChatAgent {
             )
 
             let turn = TurnRecord(
+                id: turnID,
                 userText: trimmed,
                 requestInputDump: requestInputDump,
                 responseText: response.text,
@@ -387,7 +422,7 @@ final class ChatAgent {
             printLog(for: turn)
 
             return AgentResponse(
-                fullText: response.text,
+                fullText: assistantVisibleText,
                 usageTokens: response.usage,
                 modelId: modelName,
                 turn: turn
@@ -668,6 +703,20 @@ final class ChatAgent {
         try store.save(chat: chat)
     }
 
+    func ensureTaskContextInitialized() throws {
+        ensureTaskContext()
+        if var task = chat.taskContext {
+            if task.profileAutoDetected == nil {
+                task.profileAutoDetected = .simple
+            }
+            task.profile = task.effectiveProfile
+            task.lastUpdated = Date()
+            chat.taskContext = task
+        }
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
     func resumeTask() throws {
         ensureTaskContext()
         guard var task = chat.taskContext else { return }
@@ -692,6 +741,32 @@ final class ChatAgent {
         guard var task = chat.taskContext else { return }
         state.finishApproved = true
         TaskStateMachine.applyUserAction(.finish, task: &task)
+        chat.taskContext = task
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
+    func setProfileAuto() throws {
+        ensureTaskContext()
+        guard var task = chat.taskContext else { return }
+        task.profileSelectionMode = .auto
+        task.profileManuallySelected = nil
+        let hint = chat.messages.last(where: { $0.role == .user })?.content ?? task.taskTitle
+        task.profileAutoDetected = TaskProfileDetector.detectProfileSync(for: hint)
+        task.profile = task.effectiveProfile
+        task.lastUpdated = Date()
+        chat.taskContext = task
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+    }
+
+    func setManualProfile(_ profile: TaskProfile) throws {
+        ensureTaskContext()
+        guard var task = chat.taskContext else { return }
+        task.profileSelectionMode = .manual
+        task.profileManuallySelected = profile
+        task.profile = task.effectiveProfile
+        task.lastUpdated = Date()
         chat.taskContext = task
         chat.updatedAt = Date()
         try store.save(chat: chat)
@@ -835,6 +910,40 @@ final class ChatAgent {
             expectedAction: "Prepare a plan.",
             isPaused: false
         )
+    }
+
+    private func updateProfileForCurrentInput(_ userInput: String) async {
+        guard var task = chat.taskContext else { return }
+        switch task.profileSelectionMode {
+        case .auto:
+            let detected = await profileDetector.detectProfile(for: userInput)
+            task.profileAutoDetected = detected
+            task.profile = task.effectiveProfile
+        case .manual:
+            task.profile = task.effectiveProfile
+        }
+        task.lastUpdated = Date()
+        chat.taskContext = task
+    }
+
+    private func mapArtifacts(
+        _ payloads: [LLMResponseEnvelope.LLMArtifactPayload],
+        stage: TaskStage,
+        turnID: UUID
+    ) -> [TaskArtifact] {
+        payloads.map { payload in
+            TaskArtifact(
+                id: payload.id ?? UUID().uuidString,
+                type: payload.type,
+                title: payload.title,
+                stage: stage,
+                content: payload.content,
+                items: payload.items,
+                language: payload.language,
+                createdAt: Date(),
+                sourceTurnID: turnID
+            )
+        }
     }
 
     private func loadResolvedInvariants(for chat: Chat) -> [AnyInvariant] {

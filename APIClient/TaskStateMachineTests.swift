@@ -3,6 +3,28 @@ import XCTest
 @testable import APIClient
 
 final class TaskStateMachineTests: XCTestCase {
+    func testProfileDetectionScenarios() async {
+        let detector = TaskProfileDetector()
+        let development = await detector.detectProfile(for: "Помоги реализовать экран логина на SwiftUI")
+        let research = await detector.detectProfile(for: "Собери информацию и сравни лучшие vector databases")
+        let simple = await detector.detectProfile(for: "Придумай короткий текст поздравления")
+
+        XCTAssertEqual(development, .development)
+        XCTAssertEqual(research, .research)
+        XCTAssertEqual(simple, .simple)
+    }
+
+    func testManualProfileOverridesAutoDetected() {
+        var context = TaskContext()
+        context.profileSelectionMode = .auto
+        context.profileAutoDetected = .development
+        XCTAssertEqual(context.effectiveProfile, .development)
+
+        context.profileSelectionMode = .manual
+        context.profileManuallySelected = .research
+        XCTAssertEqual(context.effectiveProfile, .research)
+    }
+
     func testPauseResumeKeepsStage() {
         var task = TaskContext(stage: .execution)
         TaskStateMachine.pause(&task, paused: true)
@@ -98,6 +120,129 @@ final class TaskStateMachineTests: XCTestCase {
 
         XCTAssertFalse(result.parseFailed)
         XCTAssertEqual(task.stage, .validation)
+    }
+
+    func testLLMEnvelopeParsesArtifactsAndControlJSON() {
+        let raw = """
+        {
+          "message": "Готово",
+          "profile": "development",
+          "currentState": "execution",
+          "suggestedNextState": "validation",
+          "artifacts": [
+            {
+              "type": "code",
+              "title": "Swift code",
+              "content": "print(\\"ok\\")",
+              "language": "swift"
+            }
+          ],
+          "control": {
+            "executionDelta": {
+              "changesSummary": "updated",
+              "filesChanged": [],
+              "commandsToRun": [],
+              "notes": "",
+              "openIssues": []
+            },
+            "isReadyForValidation": true,
+            "nextExpectedAction": "validate"
+          }
+        }
+        """
+
+        let parsed = LLMResponseParser.parse(raw)
+        XCTAssertNotNil(parsed.rawJSON)
+        XCTAssertNotNil(parsed.envelope)
+        XCTAssertEqual(parsed.envelope?.artifacts.count, 1)
+        XCTAssertTrue(parsed.controlJSON?.contains("executionDelta") == true)
+    }
+
+    func testLLMEnvelopeMissingArtifactsDefaultsToEmptyArray() {
+        let raw = """
+        {
+          "message": "ok",
+          "profile": "simple",
+          "control": {
+            "resultSummary": "done"
+          }
+        }
+        """
+
+        let parsed = LLMResponseParser.parse(raw)
+        XCTAssertEqual(parsed.envelope?.artifacts.count, 0)
+    }
+
+    func testUnknownArtifactTypeFallsBackToText() {
+        let raw = """
+        {
+          "message": "ok",
+          "profile": "simple",
+          "artifacts": [
+            {
+              "type": "unknownType",
+              "title": "Any",
+              "content": "Data"
+            }
+          ],
+          "control": {
+            "resultSummary": "done"
+          }
+        }
+        """
+
+        let parsed = LLMResponseParser.parse(raw)
+        XCTAssertEqual(parsed.envelope?.artifacts.first?.type, .text)
+    }
+
+    func testInvalidJSONDoesNotCrashParser() {
+        let parsed = LLMResponseParser.parse("not json")
+        XCTAssertNil(parsed.rawJSON)
+        XCTAssertNil(parsed.envelope)
+        XCTAssertNil(parsed.controlJSON)
+    }
+
+    func testArtifactDeduplicationByTypeTitleContentStage() {
+        var chat = Chat()
+        let artifact = TaskArtifact(
+            id: "a1",
+            type: .plan,
+            title: "Plan",
+            stage: .planning,
+            content: "Step 1"
+        )
+        let duplicate = TaskArtifact(
+            id: "a2",
+            type: .plan,
+            title: "Plan",
+            stage: .planning,
+            content: "Step 1"
+        )
+        chat.appendArtifactsDeduplicated([artifact])
+        chat.appendArtifactsDeduplicated([duplicate])
+        XCTAssertEqual(chat.taskArtifacts.count, 1)
+    }
+
+    func testProfileAndSelectionModePersistThroughSerialization() throws {
+        var chat = Chat()
+        chat.taskContext = TaskContext(
+            taskTitle: "Test",
+            profile: .simple,
+            profileSelectionMode: .manual,
+            profileAutoDetected: .development,
+            profileManuallySelected: .research,
+            stage: .planning
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(chat)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let restored = try decoder.decode(Chat.self, from: data)
+        XCTAssertEqual(restored.taskContext?.profileSelectionMode, .manual)
+        XCTAssertEqual(restored.taskContext?.profileManuallySelected, .research)
+        XCTAssertEqual(restored.taskContext?.effectiveProfile, .research)
     }
 }
 #endif

@@ -126,6 +126,8 @@ struct PromptAssembler {
         var parts: [String] = []
         parts.append("title: \(taskContext.taskTitle)")
         parts.append("stage: \(taskContext.stage.rawValue)")
+        parts.append("profile: \(taskContext.effectiveProfile.rawValue)")
+        parts.append("profileSelectionMode: \(taskContext.profileSelectionMode.rawValue)")
         parts.append("step: \(taskContext.stepIndex)/\(taskContext.stepTotal)")
         parts.append("isPaused: \(taskContext.isPaused)")
         if !taskContext.current.isEmpty {

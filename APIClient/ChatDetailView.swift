@@ -1,6 +1,20 @@
 import SwiftUI
 
 struct ChatDetailView: View {
+    private enum ResponseContentMode: String, CaseIterable, Identifiable {
+        case artifact = "Artifact"
+        case json = "JSON"
+        var id: String { rawValue }
+    }
+
+    private enum ProfilePickerValue: String, CaseIterable, Identifiable {
+        case auto
+        case development
+        case research
+        case simple
+        var id: String { rawValue }
+    }
+
     let chatId: UUID
     let store: any ChatStoreProtocol
     let projectStore: any ProjectStoreProtocol
@@ -22,6 +36,9 @@ struct ChatDetailView: View {
     @State private var isShowingSavedAlert: Bool = false
     @State private var savedMessage: String = ""
     @State private var promptInspectorPayload: (assembled: AssembledPrompt, wm: WorkingMemoryMode, lt: LongTermMemoryMode)?
+    @State private var responseMode: ResponseContentMode = .artifact
+    @State private var expandedArtifactIDs: Set<String> = []
+    @State private var isRawJSONExpanded: Bool = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -33,6 +50,12 @@ struct ChatDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(messages) { message in
                         messageBubble(message)
+                    }
+                    if let agent {
+                        responseSection(
+                            artifacts: agent.taskArtifacts,
+                            rawJSON: agent.lastRawJSONResponse
+                        )
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -299,6 +322,21 @@ struct ChatDetailView: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
+                Text("Profile: \(task.effectiveProfile.title) (\(task.profileSelectionMode == .manual ? "Manual" : "Auto"))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("Profile", selection: profilePickerBinding(for: task)) {
+                    Text("Auto").tag(ProfilePickerValue.auto)
+                    Text("Development").tag(ProfilePickerValue.development)
+                    Text("Research").tag(ProfilePickerValue.research)
+                    Text("Simple").tag(ProfilePickerValue.simple)
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
+
+            HStack(spacing: 8) {
                 if task.isPaused {
                     Button("Resume") { resumeTask() }
                         .buttonStyle(.borderedProminent)
@@ -327,10 +365,149 @@ struct ChatDetailView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
+    @ViewBuilder
+    private func responseSection(artifacts: [TaskArtifact], rawJSON: String?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Response", selection: $responseMode) {
+                ForEach(ResponseContentMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch responseMode {
+            case .artifact:
+                if artifacts.isEmpty {
+                    Text("No artifacts yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(artifacts) { artifact in
+                        artifactCard(artifact)
+                    }
+                }
+            case .json:
+                VStack(alignment: .leading, spacing: 8) {
+                    Button(isRawJSONExpanded ? "Hide Raw JSON" : "Show Raw JSON") {
+                        isRawJSONExpanded.toggle()
+                    }
+                    .buttonStyle(.bordered)
+
+                    if isRawJSONExpanded {
+                        Text(rawJSON ?? "No raw JSON available.")
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(8)
+                            .background(Color(.secondarySystemBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func artifactCard(_ artifact: TaskArtifact) -> some View {
+        let isExpanded = expandedArtifactIDs.contains(artifact.id)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(artifact.title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(artifact.type.rawValue)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                Text(artifact.stage.rawValue)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            if let content = artifact.content, !content.isEmpty {
+                Text(content)
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(isExpanded ? nil : 6)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let items = artifact.items, !items.isEmpty {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                    Text("\(index + 1). \(item)")
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            if let language = artifact.language, !language.isEmpty {
+                Text("Language: \(language)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button(isExpanded ? "Collapse" : "Expand") {
+                toggleArtifactExpansion(artifact.id)
+            }
+            .buttonStyle(.borderless)
+        }
+        .padding(10)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
     private func stageProgressText(for stage: TaskStage) -> String {
         let allStages: [TaskStage] = [.planning, .execution, .validation, .done]
         let current = (allStages.firstIndex(of: stage) ?? 0) + 1
         return "\(current)/\(allStages.count)"
+    }
+
+    private func toggleArtifactExpansion(_ id: String) {
+        if expandedArtifactIDs.contains(id) {
+            expandedArtifactIDs.remove(id)
+        } else {
+            expandedArtifactIDs.insert(id)
+        }
+    }
+
+    private func profilePickerBinding(for task: TaskContext) -> Binding<ProfilePickerValue> {
+        Binding(
+            get: {
+                if task.profileSelectionMode == .auto {
+                    return .auto
+                }
+                switch task.effectiveProfile {
+                case .development: return .development
+                case .research: return .research
+                case .simple: return .simple
+                }
+            },
+            set: { value in
+                applyProfilePickerSelection(value)
+            }
+        )
+    }
+
+    private func applyProfilePickerSelection(_ value: ProfilePickerValue) {
+        do {
+            switch value {
+            case .auto:
+                try agent?.setProfileAuto()
+            case .development:
+                try agent?.setManualProfile(.development)
+            case .research:
+                try agent?.setManualProfile(.research)
+            case .simple:
+                try agent?.setManualProfile(.simple)
+            }
+            refreshChatState()
+        } catch {
+            errorMessage = "Failed to update profile."
+        }
     }
 
     private func loadChat() {
@@ -344,9 +521,10 @@ struct ChatDetailView: View {
                 userMemoryStore: userMemoryStore,
                 apiKeyProvider: { keychain.readKey() }
             )
-            messages = chat.messages
-            chatTitle = chat.title
-            latestTurn = chat.turns.last
+            try agent?.ensureTaskContextInitialized()
+            messages = agent?.messages ?? chat.messages
+            chatTitle = agent?.title ?? chat.title
+            latestTurn = agent?.turns.last ?? chat.turns.last
             buildPromptInspector()
         } catch {
             errorMessage = "Failed to load chat."
@@ -400,8 +578,17 @@ struct ChatDetailView: View {
         let pending = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingMessage = pending.isEmpty ? nil : Message(chatId: chatId, role: .user, content: pending)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
-        let stagePrompt = agent.taskContext.map { StagePromptFactory.prompt(for: $0.stage) }
-        let baseInstructions = [AppSettings.instructionPreset().instructionsString, stagePrompt]
+        let stagePrompt = agent.taskContext.map {
+            StagePromptFactory.prompt(
+                for: $0.stage,
+                effectiveProfile: $0.effectiveProfile,
+                profileSource: $0.profileSelectionMode
+            )
+        }
+        let profileInstruction = agent.taskContext.map {
+            TaskProfileInstructionProvider.instruction(for: $0.effectiveProfile)
+        }
+        let baseInstructions = [AppSettings.instructionPreset().instructionsString, profileInstruction, stagePrompt]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")

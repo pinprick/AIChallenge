@@ -60,36 +60,55 @@ Fix the answer to satisfy invariants. Output JSON only.
 }
 
 enum StagePromptFactory {
-    static func prompt(for stage: TaskStage) -> String {
+    static func prompt(
+        for stage: TaskStage,
+        effectiveProfile: TaskProfile = .simple,
+        profileSource: TaskProfileSelectionMode = .auto
+    ) -> String {
+        """
+[TASK_STAGE]
+Current stage: \(stage.rawValue).
+Effective profile: \(effectiveProfile.rawValue) (\(profileSource.rawValue)).
+Return strict JSON only with unified schema:
+{
+  "message": String,
+  "profile": "development"|"research"|"simple",
+  "currentState": "\(stage.rawValue)",
+  "suggestedNextState": String,
+  "artifacts": [
+    {
+      "id": String,
+      "type": "text"|"plan"|"checklist"|"code"|"summary"|"researchNotes"|"finalAnswer",
+      "title": String,
+      "content": String?,
+      "items": [String]?,
+      "language": String?
+    }
+  ],
+  "control": \(controlSchema(for: stage)),
+  "meta": {
+    "profileDetectionSource": "auto"|"manual",
+    "warnings": [String],
+    "transitionAccepted": Bool
+  }
+}
+Rules:
+- State-machine transitions are mandatory and cannot be bypassed.
+- Put user-facing outputs in artifacts.
+- If no artifact produced, return empty artifacts array.
+"""
+    }
+
+    private static func controlSchema(for stage: TaskStage) -> String {
         switch stage {
         case .planning:
-            return """
-[TASK_STAGE]
-Current stage: planning.
-Return strict JSON only with schema:
-{ "planArtifact": { "goal": String, "assumptions": [String], "constraints": [String], "steps": [String], "acceptanceCriteria": [String], "questions": [String], "risks": [String] }, "isPlanComplete": Bool, "nextExpectedAction": String }
-"""
+            return #"{ "planArtifact": { "goal": String, "assumptions": [String], "constraints": [String], "steps": [String], "acceptanceCriteria": [String], "questions": [String], "risks": [String] }, "isPlanComplete": Bool, "nextExpectedAction": String }"#
         case .execution:
-            return """
-[TASK_STAGE]
-Current stage: execution.
-Return strict JSON only with schema:
-{ "executionDelta": { "changesSummary": String, "filesChanged": [String], "commandsToRun": [String], "notes": String, "openIssues": [String] }, "isReadyForValidation": Bool, "nextExpectedAction": String }
-"""
+            return #"{ "executionDelta": { "changesSummary": String, "filesChanged": [String], "commandsToRun": [String], "notes": String, "openIssues": [String] }, "isReadyForValidation": Bool, "nextExpectedAction": String }"#
         case .validation:
-            return """
-[TASK_STAGE]
-Current stage: validation.
-Return strict JSON only with schema:
-{ "validationArtifact": { "checklistResults": [String], "testsStatus": String, "deviations": [String], "decision": "pass"|"needsFixes", "fixesNeeded": [String] }, "decision": "pass"|"needsFixes", "nextExpectedAction": String }
-"""
+            return #"{ "validationArtifact": { "checklistResults": [String], "testsStatus": String, "deviations": [String], "decision": "pass"|"needsFixes", "fixesNeeded": [String] }, "decision": "pass"|"needsFixes", "nextExpectedAction": String }"#
         case .done:
-            return """
-[TASK_STAGE]
-Current stage: done.
-Return strict JSON only with schema:
-{ "resultSummary": String }
-"""
+            return #"{ "resultSummary": String }"#
         }
     }
 }

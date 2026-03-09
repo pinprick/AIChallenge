@@ -444,9 +444,43 @@ struct TaskArtifactsView: View {
             if let task = chat?.taskContext {
                 Section("Task State") {
                     Text("Stage: \(task.stage.rawValue)")
+                    Text("Profile: \(task.effectiveProfile.rawValue) (\(task.profileSelectionMode.rawValue))")
                     Text("Step: \(task.stepIndex)/\(task.stepTotal)")
                     Text("Expected action: \(task.expectedAction)")
                     Text("Paused: \(task.isPaused.description)")
+                }
+            }
+
+            if let artifacts = chat?.taskArtifacts, !artifacts.isEmpty {
+                Section("Artifacts") {
+                    ForEach(artifacts) { artifact in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("\(artifact.title) [\(artifact.type.rawValue)]")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Stage: \(artifact.stage.rawValue)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if let content = artifact.content, !content.isEmpty {
+                                Text(content)
+                                    .font(.footnote)
+                                    .textSelection(.enabled)
+                            }
+                            if let items = artifact.items, !items.isEmpty {
+                                ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                                    Text("\(index + 1). \(item)")
+                                        .font(.footnote)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let raw = chat?.lastRawJSONResponse, !raw.isEmpty {
+                Section("Raw JSON") {
+                    Text(raw)
+                        .font(.footnote.monospaced())
+                        .textSelection(.enabled)
                 }
             }
 

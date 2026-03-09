@@ -7,9 +7,36 @@ enum TaskStage: String, Codable, CaseIterable {
     case done
 }
 
+enum TaskProfile: String, Codable, CaseIterable, Identifiable {
+    case development
+    case research
+    case simple
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .development: return "Development"
+        case .research: return "Research"
+        case .simple: return "Simple"
+        }
+    }
+}
+
+enum TaskProfileSelectionMode: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case manual
+
+    var id: String { rawValue }
+}
+
 struct TaskContext: Codable, Identifiable {
     let id: UUID
     var taskTitle: String
+    var profile: TaskProfile
+    var profileSelectionMode: TaskProfileSelectionMode
+    var profileAutoDetected: TaskProfile?
+    var profileManuallySelected: TaskProfile?
     var stage: TaskStage
     var stepIndex: Int
     var stepTotal: Int
@@ -29,6 +56,10 @@ struct TaskContext: Codable, Identifiable {
     init(
         id: UUID = UUID(),
         taskTitle: String = "Task",
+        profile: TaskProfile = .simple,
+        profileSelectionMode: TaskProfileSelectionMode = .auto,
+        profileAutoDetected: TaskProfile? = .simple,
+        profileManuallySelected: TaskProfile? = nil,
         stage: TaskStage = .planning,
         stepIndex: Int = 0,
         stepTotal: Int = 0,
@@ -45,6 +76,10 @@ struct TaskContext: Codable, Identifiable {
     ) {
         self.id = id
         self.taskTitle = taskTitle
+        self.profile = profile
+        self.profileSelectionMode = profileSelectionMode
+        self.profileAutoDetected = profileAutoDetected
+        self.profileManuallySelected = profileManuallySelected
         self.stage = stage
         self.stepIndex = stepIndex
         self.stepTotal = stepTotal
@@ -58,6 +93,60 @@ struct TaskContext: Codable, Identifiable {
         self.isPlanComplete = isPlanComplete
         self.isReadyForValidation = isReadyForValidation
         self.validationDecision = validationDecision
+    }
+
+    var effectiveProfile: TaskProfile {
+        switch profileSelectionMode {
+        case .auto:
+            return profileAutoDetected ?? .simple
+        case .manual:
+            return profileManuallySelected ?? profile
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case taskTitle
+        case profile
+        case profileSelectionMode
+        case profileAutoDetected
+        case profileManuallySelected
+        case stage
+        case stepIndex
+        case stepTotal
+        case plan
+        case done
+        case current
+        case expectedAction
+        case isPaused
+        case pausedAt
+        case lastUpdated
+        case isPlanComplete
+        case isReadyForValidation
+        case validationDecision
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        taskTitle = try container.decodeIfPresent(String.self, forKey: .taskTitle) ?? "Task"
+        profile = try container.decodeIfPresent(TaskProfile.self, forKey: .profile) ?? .simple
+        profileSelectionMode = try container.decodeIfPresent(TaskProfileSelectionMode.self, forKey: .profileSelectionMode) ?? .auto
+        profileAutoDetected = try container.decodeIfPresent(TaskProfile.self, forKey: .profileAutoDetected) ?? .simple
+        profileManuallySelected = try container.decodeIfPresent(TaskProfile.self, forKey: .profileManuallySelected)
+        stage = try container.decodeIfPresent(TaskStage.self, forKey: .stage) ?? .planning
+        stepIndex = try container.decodeIfPresent(Int.self, forKey: .stepIndex) ?? 0
+        stepTotal = try container.decodeIfPresent(Int.self, forKey: .stepTotal) ?? 0
+        plan = try container.decodeIfPresent([String].self, forKey: .plan) ?? []
+        done = try container.decodeIfPresent([String].self, forKey: .done) ?? []
+        current = try container.decodeIfPresent(String.self, forKey: .current) ?? ""
+        expectedAction = try container.decodeIfPresent(String.self, forKey: .expectedAction) ?? ""
+        isPaused = try container.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false
+        pausedAt = try container.decodeIfPresent(Date.self, forKey: .pausedAt)
+        lastUpdated = try container.decodeIfPresent(Date.self, forKey: .lastUpdated) ?? Date()
+        isPlanComplete = try container.decodeIfPresent(Bool.self, forKey: .isPlanComplete) ?? false
+        isReadyForValidation = try container.decodeIfPresent(Bool.self, forKey: .isReadyForValidation) ?? false
+        validationDecision = try container.decodeIfPresent(String.self, forKey: .validationDecision)
     }
 }
 
@@ -334,4 +423,124 @@ enum TaskAction {
     case approvePlan
     case finish
     case validateNow
+}
+
+enum TaskArtifactType: String, Codable, CaseIterable, Identifiable {
+    case text
+    case plan
+    case checklist
+    case code
+    case summary
+    case researchNotes
+    case finalAnswer
+
+    var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = ((try? container.decode(String.self)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self = TaskArtifactType(rawValue: raw) ?? .text
+    }
+}
+
+struct TaskArtifact: Codable, Identifiable, Hashable {
+    let id: String
+    let type: TaskArtifactType
+    let title: String
+    let stage: TaskStage
+    let content: String?
+    let items: [String]?
+    let language: String?
+    let createdAt: Date
+    let sourceTurnID: UUID?
+
+    init(
+        id: String = UUID().uuidString,
+        type: TaskArtifactType,
+        title: String,
+        stage: TaskStage,
+        content: String? = nil,
+        items: [String]? = nil,
+        language: String? = nil,
+        createdAt: Date = Date(),
+        sourceTurnID: UUID? = nil
+    ) {
+        self.id = id
+        self.type = type
+        self.title = title
+        self.stage = stage
+        self.content = content
+        self.items = items
+        self.language = language
+        self.createdAt = createdAt
+        self.sourceTurnID = sourceTurnID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case type
+        case title
+        case stage
+        case content
+        case items
+        case language
+        case createdAt
+        case sourceTurnID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        type = try container.decodeIfPresent(TaskArtifactType.self, forKey: .type) ?? .text
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? "Artifact"
+        stage = try container.decodeIfPresent(TaskStage.self, forKey: .stage) ?? .planning
+        content = try container.decodeIfPresent(String.self, forKey: .content)
+        items = try container.decodeIfPresent([String].self, forKey: .items)
+        language = try container.decodeIfPresent(String.self, forKey: .language)
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        sourceTurnID = try container.decodeIfPresent(UUID.self, forKey: .sourceTurnID)
+    }
+}
+
+struct LLMResponseEnvelope: Codable {
+    struct LLMArtifactPayload: Codable {
+        let id: String?
+        let type: TaskArtifactType
+        let title: String
+        let content: String?
+        let items: [String]?
+        let language: String?
+    }
+
+    struct Meta: Codable {
+        let profileDetectionSource: String?
+        let warnings: [String]?
+        let transitionAccepted: Bool?
+    }
+
+    let message: String
+    let profile: TaskProfile?
+    let currentState: String?
+    let suggestedNextState: String?
+    let artifacts: [LLMArtifactPayload]
+    let meta: Meta?
+
+    private enum CodingKeys: String, CodingKey {
+        case message
+        case profile
+        case currentState
+        case suggestedNextState
+        case artifacts
+        case meta
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+        profile = try container.decodeIfPresent(TaskProfile.self, forKey: .profile)
+        currentState = try container.decodeIfPresent(String.self, forKey: .currentState)
+        suggestedNextState = try container.decodeIfPresent(String.self, forKey: .suggestedNextState)
+        artifacts = try container.decodeIfPresent([LLMArtifactPayload].self, forKey: .artifacts) ?? []
+        meta = try container.decodeIfPresent(Meta.self, forKey: .meta)
+    }
 }

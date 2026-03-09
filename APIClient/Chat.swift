@@ -8,6 +8,8 @@ struct Chat: Codable, Identifiable {
     var summaryBlocks: [SummaryBlock]
     var benchmarkEntries: [BenchmarkEntry]
     var taskContext: TaskContext?
+    var taskArtifacts: [TaskArtifact]
+    var lastRawJSONResponse: String?
     var planArtifact: PlanArtifact?
     var executionArtifact: ExecutionArtifact?
     var validationArtifact: ValidationArtifact?
@@ -30,6 +32,8 @@ struct Chat: Codable, Identifiable {
         summaryBlocks: [SummaryBlock] = [],
         benchmarkEntries: [BenchmarkEntry] = [],
         taskContext: TaskContext? = nil,
+        taskArtifacts: [TaskArtifact] = [],
+        lastRawJSONResponse: String? = nil,
         planArtifact: PlanArtifact? = nil,
         executionArtifact: ExecutionArtifact? = nil,
         validationArtifact: ValidationArtifact? = nil,
@@ -51,6 +55,8 @@ struct Chat: Codable, Identifiable {
         self.summaryBlocks = summaryBlocks
         self.benchmarkEntries = benchmarkEntries
         self.taskContext = taskContext
+        self.taskArtifacts = taskArtifacts
+        self.lastRawJSONResponse = lastRawJSONResponse
         self.planArtifact = planArtifact
         self.executionArtifact = executionArtifact
         self.validationArtifact = validationArtifact
@@ -74,6 +80,8 @@ struct Chat: Codable, Identifiable {
         case summaryBlocks
         case benchmarkEntries
         case taskContext
+        case taskArtifacts
+        case lastRawJSONResponse
         case planArtifact
         case executionArtifact
         case validationArtifact
@@ -99,6 +107,8 @@ struct Chat: Codable, Identifiable {
         summaryBlocks = try container.decodeIfPresent([SummaryBlock].self, forKey: .summaryBlocks) ?? []
         benchmarkEntries = try container.decodeIfPresent([BenchmarkEntry].self, forKey: .benchmarkEntries) ?? []
         taskContext = try container.decodeIfPresent(TaskContext.self, forKey: .taskContext)
+        taskArtifacts = try container.decodeIfPresent([TaskArtifact].self, forKey: .taskArtifacts) ?? []
+        lastRawJSONResponse = try container.decodeIfPresent(String.self, forKey: .lastRawJSONResponse)
         planArtifact = try container.decodeIfPresent(PlanArtifact.self, forKey: .planArtifact)
         executionArtifact = try container.decodeIfPresent(ExecutionArtifact.self, forKey: .executionArtifact)
         validationArtifact = try container.decodeIfPresent(ValidationArtifact.self, forKey: .validationArtifact)
@@ -112,6 +122,21 @@ struct Chat: Codable, Identifiable {
         systemInstructions = try container.decode(String.self, forKey: .systemInstructions)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+    }
+
+    mutating func appendArtifactsDeduplicated(_ incoming: [TaskArtifact]) {
+        guard !incoming.isEmpty else { return }
+        for artifact in incoming {
+            let exists = taskArtifacts.contains {
+                $0.type == artifact.type &&
+                $0.title == artifact.title &&
+                $0.content == artifact.content &&
+                $0.stage == artifact.stage
+            }
+            if !exists {
+                taskArtifacts.append(artifact)
+            }
+        }
     }
 }
 
