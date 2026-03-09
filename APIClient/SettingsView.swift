@@ -26,8 +26,14 @@ struct SettingsView: View {
     @State private var summaryMaxTokens: Double = 500
     @State private var contextStrategyKind: ContextStrategyKind = .slidingWindow
     @State private var contextWindowSize: Int = 14
+    @State private var mcpServerURL: String = AppSettings.mcpServerURL()
+    @State private var mcpStatus: String = "Idle"
+    @State private var mcpSessionID: String?
+    @State private var mcpTools: [MCPToolDescriptor] = []
+    @State private var isLoadingMCPTools: Bool = false
 
     private let keychain: KeychainManaging = KeychainManager()
+    private let mcpService = MCPService()
 
     var body: some View {
         Form {
@@ -231,6 +237,54 @@ struct SettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+
+            Section(header: Text("MCP")) {
+                TextField("MCP endpoint", text: $mcpServerURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Button(isLoadingMCPTools ? "Loading..." : "Load MCP Tools") {
+                    Task { await loadMCPTools() }
+                }
+                .disabled(isLoadingMCPTools || mcpServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                HStack {
+                    Text("Status")
+                    Spacer()
+                    Text(mcpStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack {
+                    Text("Session ID")
+                    Spacer()
+                    Text(mcpSessionID ?? "—")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+
+                if mcpTools.isEmpty {
+                    Text("No tools loaded yet.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(mcpTools.enumerated()), id: \.offset) { item in
+                        let tool = item.element
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(tool.name)
+                                .font(.body)
+                            if let description = tool.description, !description.isEmpty {
+                                Text(description)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -293,6 +347,9 @@ struct SettingsView: View {
         }
         .onChange(of: contextWindowSize) { newValue in
             AppSettings.setContextWindowSize(newValue)
+        }
+        .onChange(of: mcpServerURL) { newValue in
+            AppSettings.setMCPServerURL(newValue)
         }
     }
 
@@ -368,6 +425,7 @@ struct SettingsView: View {
         summaryMaxTokens = Double(AppSettings.summaryMaxTokens())
         contextStrategyKind = AppSettings.contextStrategyKind()
         contextWindowSize = AppSettings.contextWindowSize()
+        mcpServerURL = AppSettings.mcpServerURL()
 
         // Temperature
         temperature = AppSettings.temperature()
@@ -399,5 +457,23 @@ struct SettingsView: View {
         }
 
         AppSettings.setStopMarker(stopMarkerText.isEmpty ? nil : stopMarkerText)
+    }
+
+    @MainActor
+    private func loadMCPTools() async {
+        isLoadingMCPTools = true
+        mcpStatus = "Connecting..."
+        mcpSessionID = nil
+        mcpTools = []
+        defer { isLoadingMCPTools = false }
+
+        do {
+            let result = try await mcpService.connectAndLoadTools(endpoint: mcpServerURL)
+            mcpSessionID = result.sessionID
+            mcpTools = result.tools
+            mcpStatus = "Connected (\(result.tools.count) tools)"
+        } catch {
+            mcpStatus = "Failed: \(error.localizedDescription)"
+        }
     }
 }

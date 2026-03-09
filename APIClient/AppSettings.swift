@@ -124,6 +124,7 @@ struct AppSettings {
         static let contextStrategyKind = "app_context_strategy_kind"
         static let contextWindowSize = "app_context_window_size"
         static let invariantEnforcementMode = "app_invariant_enforcement_mode"
+        static let mcpServerURL = "app_mcp_server_url"
     }
 
     // MARK: - Output format
@@ -354,6 +355,26 @@ struct AppSettings {
 
     static func setInvariantEnforcementMode(_ mode: InvariantEnforcementMode) {
         defaults.set(mode.rawValue, forKey: Keys.invariantEnforcementMode)
+    }
+
+    // MARK: - MCP
+
+    static func mcpServerURL() -> String {
+        if let raw = defaults.string(forKey: Keys.mcpServerURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return raw
+        }
+        return "http://127.0.0.1:8000/mcp"
+    }
+
+    static func setMCPServerURL(_ url: String) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: Keys.mcpServerURL)
+            return
+        }
+        defaults.set(trimmed, forKey: Keys.mcpServerURL)
     }
 }
 
