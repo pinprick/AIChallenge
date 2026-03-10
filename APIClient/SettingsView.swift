@@ -239,6 +239,10 @@ struct SettingsView: View {
             }
 
             Section(header: Text("MCP")) {
+                NavigationLink("MCP Weather Tool") {
+                    WeatherToolView()
+                }
+
                 TextField("MCP endpoint", text: $mcpServerURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

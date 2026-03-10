@@ -47,6 +47,22 @@ struct MCPToolsListResult: Codable {
     let tools: [MCPToolDescriptor]
 }
 
+struct MCPToolCallParams: Codable {
+    let name: String
+    let arguments: [String: RawJSONValue]
+}
+
+struct MCPToolCallResult: Codable {
+    let content: [MCPToolContent]?
+    let structuredContent: RawJSONValue?
+    let isError: Bool?
+}
+
+struct MCPToolContent: Codable {
+    let type: String?
+    let text: String?
+}
+
 struct MCPToolDescriptor: Codable {
     let name: String
     let description: String?
@@ -100,5 +116,68 @@ enum RawJSONValue: Codable {
             try container.encodeNil()
         }
     }
-}
 
+    var objectValue: [String: RawJSONValue]? {
+        guard case .object(let value) = self else { return nil }
+        return value
+    }
+
+    var arrayValue: [RawJSONValue]? {
+        guard case .array(let value) = self else { return nil }
+        return value
+    }
+
+    var stringValue: String? {
+        guard case .string(let value) = self else { return nil }
+        return value
+    }
+
+    var doubleValue: Double? {
+        switch self {
+        case .number(let value):
+            return value
+        case .string(let value):
+            return Double(value)
+        default:
+            return nil
+        }
+    }
+
+    var boolValue: Bool? {
+        guard case .bool(let value) = self else { return nil }
+        return value
+    }
+
+    func foundationValue() -> Any {
+        switch self {
+        case .string(let value):
+            return value
+        case .number(let value):
+            return value
+        case .bool(let value):
+            return value
+        case .object(let value):
+            return value.mapValues { $0.foundationValue() }
+        case .array(let value):
+            return value.map { $0.foundationValue() }
+        case .null:
+            return NSNull()
+        }
+    }
+
+    func prettyPrintedString() -> String? {
+        guard JSONSerialization.isValidJSONObject(foundationValue()) else {
+            return stringValue
+        }
+
+        do {
+            let data = try JSONSerialization.data(
+                withJSONObject: foundationValue(),
+                options: [.prettyPrinted, .sortedKeys]
+            )
+            return String(data: data, encoding: .utf8)
+        } catch {
+            return stringValue
+        }
+    }
+}

@@ -33,6 +33,8 @@ final class MCPService {
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
     private var sessionID: String?
+    private var currentEndpointURL: URL?
+    private var requestID: Int = 1
 
     init(session: URLSession = .shared) {
         self.session = session
@@ -45,6 +47,7 @@ final class MCPService {
             throw MCPServiceError.invalidEndpoint
         }
 
+        resetSessionIfNeeded(for: url)
         debugLog("MCP endpoint: \(endpoint)")
         let initializeResult = try await initialize(url: url)
         debugLog("initialize response parsed: \(initializeResult.protocolVersion ?? "nil")")
@@ -54,9 +57,37 @@ final class MCPService {
         return MCPConnectResult(sessionID: sessionID, tools: tools)
     }
 
+    func callTool(
+        endpoint: String,
+        name: String,
+        arguments: [String: RawJSONValue]
+    ) async throws -> MCPToolCallResult {
+        guard let url = URL(string: endpoint) else {
+            throw MCPServiceError.invalidEndpoint
+        }
+
+        try await ensureSession(url: url)
+
+        let request = JSONRPCRequest(
+            id: nextRequestID(),
+            method: "tools/call",
+            params: MCPToolCallParams(name: name, arguments: arguments)
+        )
+        let payload = try await post(url: url, body: request, includeSessionID: true)
+        debugLog("tools/call raw response: \(payload.raw)")
+        let response = try decoder.decode(JSONRPCResponse<MCPToolCallResult>.self, from: payload.data)
+        if let error = response.error {
+            throw MCPServiceError.rpcError(error)
+        }
+        guard let result = response.result else {
+            throw MCPServiceError.missingResponseData
+        }
+        return result
+    }
+
     private func initialize(url: URL) async throws -> MCPInitializeResult {
         let request = JSONRPCRequest(
-            id: 1,
+            id: nextRequestID(),
             method: "initialize",
             params: MCPInitializeParams(
                 protocolVersion: "2025-03-26",
@@ -90,7 +121,7 @@ final class MCPService {
     }
 
     private func listTools(url: URL) async throws -> [MCPToolDescriptor] {
-        let request = JSONRPCRequest(id: 2, method: "tools/list", params: EmptyObject())
+        let request = JSONRPCRequest(id: nextRequestID(), method: "tools/list", params: EmptyObject())
         let payload = try await post(url: url, body: request, includeSessionID: true)
         debugLog("tools/list raw response: \(payload.raw)")
         let response = try decoder.decode(JSONRPCResponse<MCPToolsListResult>.self, from: payload.data)
@@ -161,6 +192,25 @@ final class MCPService {
     private func debugLog(_ message: String) {
         print("🔌 MCP \(message)")
     }
+
+    private func ensureSession(url: URL) async throws {
+        resetSessionIfNeeded(for: url)
+        guard sessionID == nil else { return }
+        _ = try await initialize(url: url)
+        try await sendInitializedNotification(url: url)
+    }
+
+    private func resetSessionIfNeeded(for url: URL) {
+        guard currentEndpointURL != url else { return }
+        currentEndpointURL = url
+        sessionID = nil
+        requestID = 1
+    }
+
+    private func nextRequestID() -> Int {
+        defer { requestID += 1 }
+        return requestID
+    }
 }
 
 private struct ParsedPayload {
@@ -178,4 +228,3 @@ private struct ParsedPayload {
         return nil
     }
 }
-
