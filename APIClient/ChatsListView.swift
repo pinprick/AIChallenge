@@ -2,6 +2,7 @@ import SwiftUI
 
 extension Notification.Name {
     static let chatDeleted = Notification.Name("chatDeleted")
+    static let chatUpdated = Notification.Name("chatUpdated")
 }
 
 struct ChatsListView: View {
@@ -83,6 +84,9 @@ struct ChatsListView: View {
             }
         }
         .onAppear(perform: loadChats)
+        .onReceive(NotificationCenter.default.publisher(for: .chatUpdated)) { _ in
+            loadChats()
+        }
         .confirmationDialog(
             "Delete chat?",
             isPresented: Binding(

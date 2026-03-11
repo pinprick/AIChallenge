@@ -1,5 +1,14 @@
 import Foundation
 
+protocol MCPServicing {
+    func connectAndLoadTools(endpoint: String) async throws -> MCPConnectResult
+    func callTool(
+        endpoint: String,
+        name: String,
+        arguments: [String: RawJSONValue]
+    ) async throws -> MCPToolCallResult
+}
+
 struct MCPConnectResult {
     let sessionID: String?
     let tools: [MCPToolDescriptor]
@@ -28,7 +37,7 @@ enum MCPServiceError: LocalizedError {
     }
 }
 
-final class MCPService {
+final class MCPService: MCPServicing {
     private let session: URLSession
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder

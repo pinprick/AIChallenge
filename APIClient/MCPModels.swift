@@ -69,6 +69,20 @@ struct MCPToolDescriptor: Codable {
     let inputSchema: RawJSONValue?
 }
 
+enum MCPToolDecodingError: LocalizedError {
+    case missingPayload
+    case invalidPayload
+
+    var errorDescription: String? {
+        switch self {
+        case .missingPayload:
+            return "MCP tool response did not contain a decodable payload."
+        case .invalidPayload:
+            return "MCP tool response payload has invalid format."
+        }
+    }
+}
+
 enum RawJSONValue: Codable {
     case string(String)
     case number(Double)
@@ -179,5 +193,40 @@ enum RawJSONValue: Codable {
         } catch {
             return stringValue
         }
+    }
+
+    func jsonData() throws -> Data {
+        switch self {
+        case .string(let value):
+            guard let data = value.data(using: .utf8) else {
+                throw MCPToolDecodingError.invalidPayload
+            }
+            return data
+        default:
+            guard JSONSerialization.isValidJSONObject(foundationValue()) else {
+                throw MCPToolDecodingError.invalidPayload
+            }
+            return try JSONSerialization.data(withJSONObject: foundationValue(), options: [])
+        }
+    }
+}
+
+extension MCPToolCallResult {
+    func decodedPayload<T: Decodable>(_ type: T.Type, decoder: JSONDecoder = JSONDecoder()) throws -> T {
+        if let structuredContent {
+            let data = try structuredContent.jsonData()
+            if let decoded = try? decoder.decode(T.self, from: data) {
+                return decoded
+            }
+        }
+
+        for text in content?.compactMap(\.text) ?? [] {
+            guard let data = text.data(using: .utf8) else { continue }
+            if let decoded = try? decoder.decode(T.self, from: data) {
+                return decoded
+            }
+        }
+
+        throw MCPToolDecodingError.missingPayload
     }
 }

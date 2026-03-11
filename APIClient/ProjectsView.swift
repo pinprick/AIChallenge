@@ -178,6 +178,9 @@ struct ProjectDetailView: View {
         }
         .navigationTitle(project?.name ?? "Project")
         .onAppear(perform: load)
+        .onReceive(NotificationCenter.default.publisher(for: .chatUpdated)) { _ in
+            load()
+        }
         .alert("Error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }

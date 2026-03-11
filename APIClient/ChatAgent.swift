@@ -25,6 +25,7 @@ final class ChatAgent {
     private let localTokenCounter: LocalTokenCounter
     private let contextCompressor: ContextCompressor
     private let profileDetector: any TaskProfileDetecting
+    private let scheduleExecutor: any ScheduleActionExecuting
 
     var id: UUID { chat.id }
     var title: String { chat.title }
@@ -55,7 +56,8 @@ final class ChatAgent {
         userMemoryStore: any UserMemoryStoreProtocol = LocalUserMemoryStore.shared,
         apiKeyProvider: @escaping () -> String?,
         contextCompressor: ContextCompressor = ContextCompressor(),
-        profileDetector: any TaskProfileDetecting = TaskProfileDetector()
+        profileDetector: any TaskProfileDetecting = TaskProfileDetector(),
+        scheduleExecutor: any ScheduleActionExecuting = ScheduleActionExecutor()
     ) {
         self.chat = chat
         self.store = store
@@ -67,6 +69,7 @@ final class ChatAgent {
         self.localTokenCounter = LocalTokenCounter()
         self.contextCompressor = contextCompressor
         self.profileDetector = profileDetector
+        self.scheduleExecutor = scheduleExecutor
     }
 
     func send(
@@ -401,6 +404,16 @@ final class ChatAgent {
                 latencyMs: latencyMs
             )
             chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
+
+            if let scheduleResponse = parsedResponse.scheduleResponse {
+                let followUpMessages = await executeScheduleActionIfNeeded(
+                    scheduleResponse: scheduleResponse
+                )
+                for message in followUpMessages {
+                    chat.appendMessageUsingCurrentStrategy(message, strategy: strategyKind)
+                }
+            }
+
             chat.updatedAt = Date()
 
             let costs = ModelCatalog.cost(
@@ -949,6 +962,42 @@ final class ChatAgent {
         }
         task.lastUpdated = Date()
         chat.taskContext = task
+    }
+
+    private func executeScheduleActionIfNeeded(
+        scheduleResponse: ScheduleLLMResponse
+    ) async -> [Message] {
+        guard scheduleResponse.intent == .createSchedule else {
+            return []
+        }
+
+        let result = await scheduleExecutor.execute(scheduleResponse: scheduleResponse, chatID: chat.id)
+        switch result {
+        case .success(let outcome):
+            if let binding = outcome.binding {
+                chat.upsertScheduledTaskBinding(binding)
+            }
+            if var task = chat.taskContext {
+                task.expectedAction = outcome.assistantFollowUpMessage ?? "Scheduled task created."
+                task.lastUpdated = Date()
+                chat.taskContext = task
+            }
+            if let feedback = outcome.assistantFollowUpMessage, !feedback.isEmpty {
+                return [Message(chatId: chat.id, role: .system, content: feedback)]
+            }
+            return []
+        case .failure(let error):
+            let text = error.localizedDescription.isEmpty
+                ? "Failed to create scheduled task."
+                : error.localizedDescription
+            verboseLog("🧠 schedule_execution_error=\(text)")
+            if var task = chat.taskContext {
+                task.expectedAction = text
+                task.lastUpdated = Date()
+                chat.taskContext = task
+            }
+            return [Message(chatId: chat.id, role: .system, content: text)]
+        }
     }
 
     private func scheduleResponseSchema() -> JSONValue {

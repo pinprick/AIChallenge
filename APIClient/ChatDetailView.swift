@@ -231,6 +231,10 @@ struct ChatDetailView: View {
                 dismiss()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .chatUpdated)) { notification in
+            guard let updatedChatID = notification.object as? UUID, updatedChatID == chatId else { return }
+            loadChat()
+        }
         .alert("Error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { newValue in

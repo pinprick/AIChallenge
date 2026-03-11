@@ -14,6 +14,9 @@ struct Chat: Codable, Identifiable {
     var executionArtifact: ExecutionArtifact?
     var validationArtifact: ValidationArtifact?
     var lastScheduleResponse: ScheduleLLMResponse?
+    var scheduledTaskBindings: [ScheduledTaskBinding]
+    var pendingAckResultIDs: [String]
+    var deliveredResultIDs: [String]
     var invariantsOverride: [AnyInvariant]?
     var invariantViolations: [InvariantViolation]
     var projectId: UUID?
@@ -39,6 +42,9 @@ struct Chat: Codable, Identifiable {
         executionArtifact: ExecutionArtifact? = nil,
         validationArtifact: ValidationArtifact? = nil,
         lastScheduleResponse: ScheduleLLMResponse? = nil,
+        scheduledTaskBindings: [ScheduledTaskBinding] = [],
+        pendingAckResultIDs: [String] = [],
+        deliveredResultIDs: [String] = [],
         invariantsOverride: [AnyInvariant]? = nil,
         invariantViolations: [InvariantViolation] = [],
         projectId: UUID? = nil,
@@ -63,6 +69,9 @@ struct Chat: Codable, Identifiable {
         self.executionArtifact = executionArtifact
         self.validationArtifact = validationArtifact
         self.lastScheduleResponse = lastScheduleResponse
+        self.scheduledTaskBindings = scheduledTaskBindings
+        self.pendingAckResultIDs = pendingAckResultIDs
+        self.deliveredResultIDs = deliveredResultIDs
         self.invariantsOverride = invariantsOverride
         self.invariantViolations = invariantViolations
         self.projectId = projectId
@@ -89,6 +98,9 @@ struct Chat: Codable, Identifiable {
         case executionArtifact
         case validationArtifact
         case lastScheduleResponse
+        case scheduledTaskBindings
+        case pendingAckResultIDs
+        case deliveredResultIDs
         case invariantsOverride
         case invariantViolations
         case projectId
@@ -117,6 +129,9 @@ struct Chat: Codable, Identifiable {
         executionArtifact = try container.decodeIfPresent(ExecutionArtifact.self, forKey: .executionArtifact)
         validationArtifact = try container.decodeIfPresent(ValidationArtifact.self, forKey: .validationArtifact)
         lastScheduleResponse = try container.decodeIfPresent(ScheduleLLMResponse.self, forKey: .lastScheduleResponse)
+        scheduledTaskBindings = try container.decodeIfPresent([ScheduledTaskBinding].self, forKey: .scheduledTaskBindings) ?? []
+        pendingAckResultIDs = try container.decodeIfPresent([String].self, forKey: .pendingAckResultIDs) ?? []
+        deliveredResultIDs = try container.decodeIfPresent([String].self, forKey: .deliveredResultIDs) ?? []
         invariantsOverride = try container.decodeIfPresent([AnyInvariant].self, forKey: .invariantsOverride)
         invariantViolations = try container.decodeIfPresent([InvariantViolation].self, forKey: .invariantViolations) ?? []
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)
@@ -141,6 +156,14 @@ struct Chat: Codable, Identifiable {
             if !exists {
                 taskArtifacts.append(artifact)
             }
+        }
+    }
+
+    mutating func upsertScheduledTaskBinding(_ binding: ScheduledTaskBinding) {
+        if let index = scheduledTaskBindings.firstIndex(where: { $0.taskID == binding.taskID }) {
+            scheduledTaskBindings[index] = binding
+        } else {
+            scheduledTaskBindings.append(binding)
         }
     }
 }
