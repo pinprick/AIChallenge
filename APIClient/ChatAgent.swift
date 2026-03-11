@@ -39,6 +39,7 @@ final class ChatAgent {
     var taskContext: TaskContext? { chat.taskContext }
     var taskArtifacts: [TaskArtifact] { chat.taskArtifacts }
     var lastRawJSONResponse: String? { chat.lastRawJSONResponse }
+    var lastScheduleResponse: ScheduleLLMResponse? { chat.lastScheduleResponse }
     var planArtifact: PlanArtifact? { chat.planArtifact }
     var executionArtifact: ExecutionArtifact? { chat.executionArtifact }
     var validationArtifact: ValidationArtifact? { chat.validationArtifact }
@@ -81,7 +82,6 @@ final class ChatAgent {
 
         let selectedModel = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
         let modelName = selectedModel.rawValue
-        let options = buildOptionsFromSettings()
         let effectiveOverflowHandling = overflowHandling ?? appOverflowHandlingSetting()
         let strategyKind = strategyOverride ?? AppSettings.contextStrategyKind()
         let windowSize = max(6, min(30, windowSizeOverride ?? AppSettings.contextWindowSize()))
@@ -97,6 +97,8 @@ final class ChatAgent {
             throw OpenAIClientError.apiError("Task is paused. Resume to continue.")
         }
         await updateProfileForCurrentInput(trimmed)
+        let effectiveProfile = chat.taskContext?.effectiveProfile
+        let options = buildOptionsFromSettings(for: effectiveProfile)
 
         let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
         let historyBuilt = strategy.buildContext(conversation: chat, windowSize: windowSize)
@@ -117,11 +119,11 @@ final class ChatAgent {
             options: options
         )
         let resolvedInvariants = loadResolvedInvariants(for: workingChat)
-        let stagePrompt = workingChat.taskContext.map {
-            StagePromptFactory.prompt(
-                for: $0.stage,
-                effectiveProfile: $0.effectiveProfile,
-                profileSource: $0.profileSelectionMode
+        let stagePrompt = workingChat.taskContext.flatMap { task in
+            task.effectiveProfile == .schedule ? nil : StagePromptFactory.prompt(
+                for: task.stage,
+                effectiveProfile: task.effectiveProfile,
+                profileSource: task.profileSelectionMode
             )
         }
         let profileInstruction = workingChat.taskContext.map {
@@ -305,65 +307,85 @@ final class ChatAgent {
             }
 
             chat.invariantViolations = []
-            let parsedResponse = LLMResponseParser.parse(response.text)
+            let parsedResponse = LLMResponseParser.parse(
+                response.text,
+                expectedProfile: chat.taskContext?.effectiveProfile
+            )
             if let rawJSON = parsedResponse.rawJSON {
                 chat.lastRawJSONResponse = rawJSON
             }
-            let assistantVisibleText = parsedResponse.envelope?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-                ? (parsedResponse.envelope?.message ?? response.text)
-                : response.text
+            let assistantVisibleText: String = {
+                if let scheduleResponse = parsedResponse.scheduleResponse {
+                    return scheduleResponse.assistantMessage
+                }
+                if parsedResponse.envelope?.message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+                    return parsedResponse.envelope?.message ?? response.text
+                }
+                return response.text
+            }()
             let turnID = UUID()
+            chat.lastScheduleResponse = parsedResponse.scheduleResponse
 
             if var task = chat.taskContext {
-                if task.profileSelectionMode == .auto, let profile = parsedResponse.envelope?.profile {
+                if task.effectiveProfile == .schedule, let scheduleResponse = parsedResponse.scheduleResponse {
+                    task.expectedAction = scheduleResponse.intent == .createSchedule
+                        ? "Schedule action prepared. MCP execution is not implemented yet."
+                        : scheduleResponse.assistantMessage
+                    task.lastUpdated = Date()
+                } else if task.profileSelectionMode == .auto, let profile = parsedResponse.envelope?.profile {
                     task.profileAutoDetected = profile
                     task.profile = task.effectiveProfile
                 }
-                let mappedArtifacts = mapArtifacts(
-                    parsedResponse.envelope?.artifacts ?? [],
-                    stage: task.stage,
-                    turnID: turnID
-                )
-                chat.appendArtifactsDeduplicated(mappedArtifacts)
+                if task.effectiveProfile != .schedule {
+                    let mappedArtifacts = mapArtifacts(
+                        parsedResponse.envelope?.artifacts ?? [],
+                        stage: task.stage,
+                        turnID: turnID
+                    )
+                    chat.appendArtifactsDeduplicated(mappedArtifacts)
 
-                var planArtifact = chat.planArtifact
-                var executionArtifact = chat.executionArtifact
-                var validationArtifact = chat.validationArtifact
+                    var planArtifact = chat.planArtifact
+                    var executionArtifact = chat.executionArtifact
+                    var validationArtifact = chat.validationArtifact
 
-                let applyResult = TaskStateMachine.applyModelOutput(
-                    responseText: parsedResponse.controlJSON ?? response.text,
-                    task: &task,
-                    planArtifact: &planArtifact,
-                    executionArtifact: &executionArtifact,
-                    validationArtifact: &validationArtifact
-                )
-                if applyResult.parseFailed {
-                    verboseLog("🧠 parse_error=\(applyResult.parseError ?? "unknown")")
+                    let applyResult = TaskStateMachine.applyModelOutput(
+                        responseText: parsedResponse.controlJSON ?? response.text,
+                        task: &task,
+                        planArtifact: &planArtifact,
+                        executionArtifact: &executionArtifact,
+                        validationArtifact: &validationArtifact
+                    )
+                    if applyResult.parseFailed {
+                        verboseLog("🧠 parse_error=\(applyResult.parseError ?? "unknown")")
+                    } else {
+                        verboseLog("🧠 parsed_stage_output=stage=\(task.stage.rawValue) expected_action=\(task.expectedAction) step=\(task.stepIndex)/\(task.stepTotal) plan_complete=\(task.isPlanComplete) ready_for_validation=\(task.isReadyForValidation) decision=\(task.validationDecision ?? "-")")
+                    }
+
+                    if applyResult.parseFailed {
+                        state.planApproved = false
+                        state.finishApproved = false
+                    } else {
+                        if task.stage == .planning,
+                           task.isPlanComplete,
+                           state.planApproved {
+                            TaskStateMachine.applyUserAction(.approvePlan, task: &task)
+                            state.planApproved = false
+                        }
+                        if task.stage == .validation,
+                           task.validationDecision?.lowercased() == "pass",
+                           state.finishApproved {
+                            TaskStateMachine.applyUserAction(.finish, task: &task)
+                            state.finishApproved = false
+                        }
+                    }
+                    chat.planArtifact = planArtifact
+                    chat.executionArtifact = executionArtifact
+                    chat.validationArtifact = validationArtifact
                 } else {
-                    verboseLog("🧠 parsed_stage_output=stage=\(task.stage.rawValue) expected_action=\(task.expectedAction) step=\(task.stepIndex)/\(task.stepTotal) plan_complete=\(task.isPlanComplete) ready_for_validation=\(task.isReadyForValidation) decision=\(task.validationDecision ?? "-")")
-                }
-
-                if applyResult.parseFailed {
                     state.planApproved = false
                     state.finishApproved = false
-                } else {
-                    if task.stage == .planning,
-                       task.isPlanComplete,
-                       state.planApproved {
-                        TaskStateMachine.applyUserAction(.approvePlan, task: &task)
-                        state.planApproved = false
-                    }
-                    if task.stage == .validation,
-                       task.validationDecision?.lowercased() == "pass",
-                       state.finishApproved {
-                        TaskStateMachine.applyUserAction(.finish, task: &task)
-                        state.finishApproved = false
-                    }
                 }
                 chat.taskContext = task
-                chat.planArtifact = planArtifact
-                chat.executionArtifact = executionArtifact
-                chat.validationArtifact = validationArtifact
             }
 
             let end = DispatchTime.now().uptimeNanoseconds
@@ -490,7 +512,7 @@ final class ChatAgent {
         }
 
         let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
-        let options = buildOptionsFromSettings()
+        let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
         let keepLastN = AppSettings.keepLastN()
         let chunkSize = AppSettings.summarizeChunkSize()
         let runID = UUID()
@@ -621,7 +643,7 @@ final class ChatAgent {
         }
 
         let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
-        let options = buildOptionsFromSettings()
+        let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
         let keepLastN = AppSettings.keepLastN()
         let chunkSize = AppSettings.summarizeChunkSize()
         let pending = Message(chatId: chat.id, role: .user, content: promptText)
@@ -878,14 +900,17 @@ final class ChatAgent {
         }
     }
 
-    private func buildOptionsFromSettings() -> Options {
+    private func buildOptionsFromSettings(for effectiveProfile: TaskProfile?) -> Options {
         let maxTokens = AppSettings.maxOutputTokens()
         let stopMarker = AppSettings.stopMarker()
         let temperature = AppSettings.temperature()
         let preset = AppSettings.instructionPreset().instructionsString
+        let format: Options.Format = effectiveProfile == .schedule
+            ? .jsonSchema(name: "schedule_response", schema: scheduleResponseSchema(), strict: true)
+            : .plainText
 
         return Options(
-            format: .plainText,
+            format: format,
             maxOutputTokens: maxTokens,
             stopMarker: stopMarker,
             instructions: preset,
@@ -924,6 +949,96 @@ final class ChatAgent {
         }
         task.lastUpdated = Date()
         chat.taskContext = task
+    }
+
+    private func scheduleResponseSchema() -> JSONValue {
+        .object([
+            "type": .string("object"),
+            "additionalProperties": .bool(false),
+            "properties": .object([
+                "intent": .object([
+                    "type": .string("string"),
+                    "enum": .array([
+                        .string(ScheduleIntent.createSchedule.rawValue),
+                        .string(ScheduleIntent.notSchedule.rawValue)
+                    ])
+                ]),
+                "assistantMessage": .object([
+                    "type": .string("string")
+                ]),
+                "schedule": .object([
+                    "type": .array([.string("object"), .string("null")]),
+                    "additionalProperties": .bool(false),
+                    "properties": .object([
+                        "kind": .object([
+                            "type": .string("string"),
+                            "enum": .array(ScheduleKind.allCases.map { .string($0.rawValue) })
+                        ]),
+                        "title": .object([
+                            "type": .string("string")
+                        ]),
+                        "prompt": .object([
+                            "type": .string("string")
+                        ]),
+                        "intervalMinutes": .object([
+                            "type": .array([.string("integer"), .string("null")])
+                        ]),
+                        "runAt": .object([
+                            "type": .array([.string("string"), .string("null")])
+                        ]),
+                        "parameters": .object([
+                            "type": .string("array"),
+                            "items": .object([
+                                "type": .string("object"),
+                                "additionalProperties": .bool(false),
+                                "properties": .object([
+                                    "key": .object([
+                                        "type": .string("string")
+                                    ]),
+                                    "valueType": .object([
+                                        "type": .string("string"),
+                                        "enum": .array(ScheduleParameterValueType.allCases.map { .string($0.rawValue) })
+                                    ]),
+                                    "stringValue": .object([
+                                        "type": .array([.string("string"), .string("null")])
+                                    ]),
+                                    "numberValue": .object([
+                                        "type": .array([.string("number"), .string("null")])
+                                    ]),
+                                    "boolValue": .object([
+                                        "type": .array([.string("boolean"), .string("null")])
+                                    ]),
+                                    "jsonValue": .object([
+                                        "type": .array([.string("string"), .string("null")])
+                                    ])
+                                ]),
+                                "required": .array([
+                                    .string("key"),
+                                    .string("valueType"),
+                                    .string("stringValue"),
+                                    .string("numberValue"),
+                                    .string("boolValue"),
+                                    .string("jsonValue")
+                                ])
+                            ])
+                        ])
+                    ]),
+                    "required": .array([
+                        .string("kind"),
+                        .string("title"),
+                        .string("prompt"),
+                        .string("intervalMinutes"),
+                        .string("runAt"),
+                        .string("parameters")
+                    ])
+                ])
+            ]),
+            "required": .array([
+                .string("intent"),
+                .string("assistantMessage"),
+                .string("schedule")
+            ])
+        ])
     }
 
     private func mapArtifacts(

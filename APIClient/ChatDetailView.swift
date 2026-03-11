@@ -11,6 +11,7 @@ struct ChatDetailView: View {
         case auto
         case development
         case research
+        case schedule
         case simple
         var id: String { rawValue }
     }
@@ -54,7 +55,8 @@ struct ChatDetailView: View {
                     if let agent {
                         responseSection(
                             artifacts: agent.taskArtifacts,
-                            rawJSON: agent.lastRawJSONResponse
+                            rawJSON: agent.lastRawJSONResponse,
+                            scheduleResponse: agent.lastScheduleResponse
                         )
                     }
                 }
@@ -330,6 +332,7 @@ struct ChatDetailView: View {
                     Text("Auto").tag(ProfilePickerValue.auto)
                     Text("Development").tag(ProfilePickerValue.development)
                     Text("Research").tag(ProfilePickerValue.research)
+                    Text("Schedule").tag(ProfilePickerValue.schedule)
                     Text("Simple").tag(ProfilePickerValue.simple)
                 }
                 .pickerStyle(.menu)
@@ -366,8 +369,16 @@ struct ChatDetailView: View {
     }
 
     @ViewBuilder
-    private func responseSection(artifacts: [TaskArtifact], rawJSON: String?) -> some View {
+    private func responseSection(
+        artifacts: [TaskArtifact],
+        rawJSON: String?,
+        scheduleResponse: ScheduleLLMResponse?
+    ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let scheduleResponse {
+                scheduleDebugCard(scheduleResponse)
+            }
+
             Picker("Response", selection: $responseMode) {
                 ForEach(ResponseContentMode.allCases) { mode in
                     Text(mode.rawValue).tag(mode)
@@ -410,6 +421,47 @@ struct ChatDetailView: View {
         .padding(10)
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func scheduleDebugCard(_ response: ScheduleLLMResponse) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Schedule Debug")
+                .font(.subheadline.weight(.semibold))
+            Text("Intent: \(response.intent.rawValue)")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+            Text(response.assistantMessage)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let schedule = response.schedule {
+                Text("Kind: \(schedule.kind.rawValue)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                Text("Title: \(schedule.title)")
+                    .font(.footnote)
+                Text("Prompt: \(schedule.prompt)")
+                    .font(.footnote)
+                Text("intervalMinutes: \(schedule.intervalMinutes.map(String.init) ?? "nil") | runAt: \(schedule.runAt ?? "nil")")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                if !schedule.parameters.isEmpty {
+                    Text("Parameters")
+                        .font(.caption.weight(.semibold))
+                    Text(prettyParameters(schedule.parameters))
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .background(Color(.tertiarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -483,6 +535,7 @@ struct ChatDetailView: View {
                 switch task.effectiveProfile {
                 case .development: return .development
                 case .research: return .research
+                case .schedule: return .schedule
                 case .simple: return .simple
                 }
             },
@@ -501,6 +554,8 @@ struct ChatDetailView: View {
                 try agent?.setManualProfile(.development)
             case .research:
                 try agent?.setManualProfile(.research)
+            case .schedule:
+                try agent?.setManualProfile(.schedule)
             case .simple:
                 try agent?.setManualProfile(.simple)
             }
@@ -578,11 +633,11 @@ struct ChatDetailView: View {
         let pending = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingMessage = pending.isEmpty ? nil : Message(chatId: chatId, role: .user, content: pending)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
-        let stagePrompt = agent.taskContext.map {
-            StagePromptFactory.prompt(
-                for: $0.stage,
-                effectiveProfile: $0.effectiveProfile,
-                profileSource: $0.profileSelectionMode
+        let stagePrompt = agent.taskContext.flatMap { task in
+            task.effectiveProfile == .schedule ? nil : StagePromptFactory.prompt(
+                for: task.stage,
+                effectiveProfile: task.effectiveProfile,
+                profileSource: task.profileSelectionMode
             )
         }
         let profileInstruction = agent.taskContext.map {
@@ -747,5 +802,10 @@ struct ChatDetailView: View {
             errorMessage = "Failed to save to Long-term Memory."
             ltSaveText = nil
         }
+    }
+
+    private func prettyParameters(_ parameters: [String: RawJSONValue]) -> String {
+        let object = RawJSONValue.object(parameters)
+        return object.prettyPrintedString() ?? "{}"
     }
 }

@@ -5,9 +5,25 @@ import XCTest
 final class TaskStateMachineTests: XCTestCase {
     func testProfileDetectionScenarios() async {
         let detector = TaskProfileDetector()
+        let scheduleRecurring = await detector.detectProfile(for: "Сообщай мне прогноз погоды для Новосибирска каждый час")
+        let scheduleDelayed = await detector.detectProfile(for: "Напомни мне через 30 минут выпить воды")
         let development = await detector.detectProfile(for: "Помоги реализовать экран логина на SwiftUI")
         let research = await detector.detectProfile(for: "Собери информацию и сравни лучшие vector databases")
         let simple = await detector.detectProfile(for: "Придумай короткий текст поздравления")
+
+        XCTAssertEqual(scheduleRecurring, .schedule)
+        XCTAssertEqual(scheduleDelayed, .schedule)
+        XCTAssertEqual(development, .development)
+        XCTAssertEqual(research, .research)
+        XCTAssertEqual(simple, .simple)
+    }
+
+    func testProfileDetectionRequestedScenarios() async {
+        let detector = TaskProfileDetector()
+
+        let development = await detector.detectProfile(for: "Разработай iOS приложение для заметок")
+        let research = await detector.detectProfile(for: "Сравни векторные базы данных")
+        let simple = await detector.detectProfile(for: "Посоветуй фильм на вечер")
 
         XCTAssertEqual(development, .development)
         XCTAssertEqual(research, .research)
@@ -199,7 +215,72 @@ final class TaskStateMachineTests: XCTestCase {
         let parsed = LLMResponseParser.parse("not json")
         XCTAssertNil(parsed.rawJSON)
         XCTAssertNil(parsed.envelope)
+        XCTAssertNil(parsed.scheduleResponse)
         XCTAssertNil(parsed.controlJSON)
+    }
+
+    func testScheduleResponseDecodesCreateSchedule() {
+        let raw = """
+        {
+          "intent": "create_schedule",
+          "assistantMessage": "Буду готовить сводку каждый час.",
+          "schedule": {
+            "kind": "weather",
+            "title": "Погода Новосибирск",
+            "prompt": "Собирай прогноз погоды для Новосибирска",
+            "intervalMinutes": 60,
+            "runAt": null,
+            "parameters": [
+              {
+                "key": "city",
+                "valueType": "string",
+                "stringValue": "Novosibirsk",
+                "numberValue": null,
+                "boolValue": null,
+                "jsonValue": null
+              }
+            ]
+          }
+        }
+        """
+
+        let parsed = LLMResponseParser.parse(raw, expectedProfile: .schedule)
+
+        XCTAssertEqual(parsed.scheduleResponse?.intent, .createSchedule)
+        XCTAssertEqual(parsed.scheduleResponse?.assistantMessage, "Буду готовить сводку каждый час.")
+        XCTAssertEqual(parsed.scheduleResponse?.schedule?.kind, .weather)
+        XCTAssertEqual(parsed.scheduleResponse?.schedule?.intervalMinutes, 60)
+        XCTAssertEqual(parsed.scheduleResponse?.schedule?.parameters["city"]?.stringValue, "Novosibirsk")
+    }
+
+    func testScheduleResponseDecodesNotSchedule() {
+        let raw = """
+        {
+          "intent": "not_schedule",
+          "assistantMessage": "Это не задача планировщика.",
+          "schedule": null
+        }
+        """
+
+        let parsed = LLMResponseParser.parse(raw, expectedProfile: .schedule)
+
+        XCTAssertEqual(parsed.scheduleResponse?.intent, .notSchedule)
+        XCTAssertEqual(parsed.scheduleResponse?.assistantMessage, "Это не задача планировщика.")
+        XCTAssertNil(parsed.scheduleResponse?.schedule)
+    }
+
+    func testScheduleResponseInvalidJSONLeavesScheduleNil() {
+        let raw = """
+        {
+          "intent": "create_schedule",
+          "assistantMessage": "missing schedule"
+        }
+        """
+
+        let parsed = LLMResponseParser.parse(raw, expectedProfile: .schedule)
+
+        XCTAssertNotNil(parsed.rawJSON)
+        XCTAssertNil(parsed.scheduleResponse)
     }
 
     func testArtifactDeduplicationByTypeTitleContentStage() {

@@ -10,6 +10,7 @@ enum TaskStage: String, Codable, CaseIterable {
 enum TaskProfile: String, Codable, CaseIterable, Identifiable {
     case development
     case research
+    case schedule
     case simple
 
     var id: String { rawValue }
@@ -18,6 +19,7 @@ enum TaskProfile: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .development: return "Development"
         case .research: return "Research"
+        case .schedule: return "Schedule"
         case .simple: return "Simple"
         }
     }
@@ -219,6 +221,175 @@ struct ValidationArtifact: Codable {
         self.deviations = deviations
         self.decision = decision
         self.fixesNeeded = fixesNeeded
+    }
+}
+
+enum ScheduleIntent: String, Codable {
+    case createSchedule = "create_schedule"
+    case notSchedule = "not_schedule"
+}
+
+enum ScheduleKind: String, Codable, CaseIterable {
+    case weather
+    case reminder
+    case summary
+    case generic
+}
+
+enum ScheduleParameterValueType: String, Codable, CaseIterable {
+    case string
+    case number
+    case bool
+    case json
+}
+
+struct ScheduleParameterEntry: Codable {
+    let key: String
+    let valueType: ScheduleParameterValueType
+    let stringValue: String?
+    let numberValue: Double?
+    let boolValue: Bool?
+    let jsonValue: String?
+
+    init(key: String, value: RawJSONValue) {
+        self.key = key
+        switch value {
+        case .string(let string):
+            valueType = .string
+            stringValue = string
+            numberValue = nil
+            boolValue = nil
+            jsonValue = nil
+        case .number(let number):
+            valueType = .number
+            stringValue = nil
+            numberValue = number
+            boolValue = nil
+            jsonValue = nil
+        case .bool(let bool):
+            valueType = .bool
+            stringValue = nil
+            numberValue = nil
+            boolValue = bool
+            jsonValue = nil
+        case .object, .array, .null:
+            valueType = .json
+            stringValue = nil
+            numberValue = nil
+            boolValue = nil
+            jsonValue = value.prettyPrintedString() ?? "null"
+        }
+    }
+
+    var rawValue: RawJSONValue {
+        switch valueType {
+        case .string:
+            return .string(stringValue ?? "")
+        case .number:
+            return .number(numberValue ?? 0)
+        case .bool:
+            return .bool(boolValue ?? false)
+        case .json:
+            guard let jsonValue, let data = jsonValue.data(using: .utf8) else {
+                return .null
+            }
+            return (try? JSONDecoder().decode(RawJSONValue.self, from: data)) ?? .string(jsonValue)
+        }
+    }
+}
+
+struct SchedulePayload: Codable {
+    var kind: ScheduleKind
+    var title: String
+    var prompt: String
+    var intervalMinutes: Int?
+    var runAt: String?
+    var parameters: [String: RawJSONValue]
+
+    init(
+        kind: ScheduleKind,
+        title: String,
+        prompt: String,
+        intervalMinutes: Int? = nil,
+        runAt: String? = nil,
+        parameters: [String: RawJSONValue] = [:]
+    ) {
+        self.kind = kind
+        self.title = title
+        self.prompt = prompt
+        self.intervalMinutes = intervalMinutes
+        self.runAt = runAt
+        self.parameters = parameters
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind
+        case title
+        case prompt
+        case intervalMinutes
+        case runAt
+        case parameters
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decode(ScheduleKind.self, forKey: .kind)
+        title = try container.decode(String.self, forKey: .title)
+        prompt = try container.decode(String.self, forKey: .prompt)
+        intervalMinutes = try container.decodeIfPresent(Int.self, forKey: .intervalMinutes)
+        runAt = try container.decodeIfPresent(String.self, forKey: .runAt)
+
+        if let entries = try? container.decode([ScheduleParameterEntry].self, forKey: .parameters) {
+            parameters = Dictionary(uniqueKeysWithValues: entries.map { ($0.key, $0.rawValue) })
+        } else {
+            parameters = try container.decodeIfPresent([String: RawJSONValue].self, forKey: .parameters) ?? [:]
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(title, forKey: .title)
+        try container.encode(prompt, forKey: .prompt)
+        try container.encodeIfPresent(intervalMinutes, forKey: .intervalMinutes)
+        try container.encodeIfPresent(runAt, forKey: .runAt)
+        let entries = parameters.keys.sorted().map { key in
+            ScheduleParameterEntry(key: key, value: parameters[key] ?? .null)
+        }
+        try container.encode(entries, forKey: .parameters)
+    }
+}
+
+struct ScheduleLLMResponse: Codable {
+    let intent: ScheduleIntent
+    let assistantMessage: String
+    let schedule: SchedulePayload?
+
+    init(intent: ScheduleIntent, assistantMessage: String, schedule: SchedulePayload?) {
+        self.intent = intent
+        self.assistantMessage = assistantMessage
+        self.schedule = schedule
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case intent
+        case assistantMessage
+        case schedule
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        intent = try container.decode(ScheduleIntent.self, forKey: .intent)
+        assistantMessage = try container.decode(String.self, forKey: .assistantMessage)
+        schedule = try container.decodeIfPresent(SchedulePayload.self, forKey: .schedule)
+
+        if intent == .createSchedule, schedule == nil {
+            throw DecodingError.dataCorruptedError(
+                forKey: .schedule,
+                in: container,
+                debugDescription: "schedule is required when intent=create_schedule"
+            )
+        }
     }
 }
 

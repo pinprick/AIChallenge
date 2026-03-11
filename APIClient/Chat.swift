@@ -13,6 +13,7 @@ struct Chat: Codable, Identifiable {
     var planArtifact: PlanArtifact?
     var executionArtifact: ExecutionArtifact?
     var validationArtifact: ValidationArtifact?
+    var lastScheduleResponse: ScheduleLLMResponse?
     var invariantsOverride: [AnyInvariant]?
     var invariantViolations: [InvariantViolation]
     var projectId: UUID?
@@ -37,6 +38,7 @@ struct Chat: Codable, Identifiable {
         planArtifact: PlanArtifact? = nil,
         executionArtifact: ExecutionArtifact? = nil,
         validationArtifact: ValidationArtifact? = nil,
+        lastScheduleResponse: ScheduleLLMResponse? = nil,
         invariantsOverride: [AnyInvariant]? = nil,
         invariantViolations: [InvariantViolation] = [],
         projectId: UUID? = nil,
@@ -60,6 +62,7 @@ struct Chat: Codable, Identifiable {
         self.planArtifact = planArtifact
         self.executionArtifact = executionArtifact
         self.validationArtifact = validationArtifact
+        self.lastScheduleResponse = lastScheduleResponse
         self.invariantsOverride = invariantsOverride
         self.invariantViolations = invariantViolations
         self.projectId = projectId
@@ -85,6 +88,7 @@ struct Chat: Codable, Identifiable {
         case planArtifact
         case executionArtifact
         case validationArtifact
+        case lastScheduleResponse
         case invariantsOverride
         case invariantViolations
         case projectId
@@ -112,6 +116,7 @@ struct Chat: Codable, Identifiable {
         planArtifact = try container.decodeIfPresent(PlanArtifact.self, forKey: .planArtifact)
         executionArtifact = try container.decodeIfPresent(ExecutionArtifact.self, forKey: .executionArtifact)
         validationArtifact = try container.decodeIfPresent(ValidationArtifact.self, forKey: .validationArtifact)
+        lastScheduleResponse = try container.decodeIfPresent(ScheduleLLMResponse.self, forKey: .lastScheduleResponse)
         invariantsOverride = try container.decodeIfPresent([AnyInvariant].self, forKey: .invariantsOverride)
         invariantViolations = try container.decodeIfPresent([InvariantViolation].self, forKey: .invariantViolations) ?? []
         projectId = try container.decodeIfPresent(UUID.self, forKey: .projectId)

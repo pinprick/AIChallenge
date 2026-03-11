@@ -3,23 +3,39 @@ import Foundation
 struct ParsedLLMResponse {
     let rawJSON: String?
     let envelope: LLMResponseEnvelope?
+    let scheduleResponse: ScheduleLLMResponse?
     let controlJSON: String?
 }
 
 struct LLMResponseParser {
-    static func parse(_ text: String) -> ParsedLLMResponse {
+    static func parse(_ text: String, expectedProfile: TaskProfile? = nil) -> ParsedLLMResponse {
         guard let rawJSON = extractJSONObject(from: text) else {
-            return ParsedLLMResponse(rawJSON: nil, envelope: nil, controlJSON: nil)
+            return ParsedLLMResponse(rawJSON: nil, envelope: nil, scheduleResponse: nil, controlJSON: nil)
         }
 
         let decoder = JSONDecoder()
         let data = Data(rawJSON.utf8)
+        if expectedProfile == .schedule,
+           let scheduleResponse = try? decoder.decode(ScheduleLLMResponse.self, from: data) {
+            return ParsedLLMResponse(
+                rawJSON: rawJSON,
+                envelope: nil,
+                scheduleResponse: scheduleResponse,
+                controlJSON: rawJSON
+            )
+        }
+
         guard let envelope = try? decoder.decode(LLMResponseEnvelope.self, from: data) else {
-            return ParsedLLMResponse(rawJSON: rawJSON, envelope: nil, controlJSON: rawJSON)
+            return ParsedLLMResponse(rawJSON: rawJSON, envelope: nil, scheduleResponse: nil, controlJSON: rawJSON)
         }
 
         let controlJSON = extractControlJSON(from: rawJSON)
-        return ParsedLLMResponse(rawJSON: rawJSON, envelope: envelope, controlJSON: controlJSON ?? rawJSON)
+        return ParsedLLMResponse(
+            rawJSON: rawJSON,
+            envelope: envelope,
+            scheduleResponse: nil,
+            controlJSON: controlJSON ?? rawJSON
+        )
     }
 
     private static func extractControlJSON(from rawJSON: String) -> String? {
