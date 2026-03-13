@@ -405,10 +405,13 @@ final class ChatAgent {
             )
             chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
 
+            var scheduledTaskBindingsChanged = false
             if let scheduleResponse = parsedResponse.scheduleResponse {
+                let bindingsBefore = chat.scheduledTaskBindings
                 let followUpMessages = await executeScheduleActionIfNeeded(
                     scheduleResponse: scheduleResponse
                 )
+                scheduledTaskBindingsChanged = chat.scheduledTaskBindings != bindingsBefore
                 for message in followUpMessages {
                     chat.appendMessageUsingCurrentStrategy(message, strategy: strategyKind)
                 }
@@ -454,6 +457,9 @@ final class ChatAgent {
 
             chat.turns.append(turn)
             try store.save(chat: chat)
+            if scheduledTaskBindingsChanged {
+                NotificationCenter.default.post(name: .scheduledTaskBindingsChanged, object: chat.id)
+            }
             printLog(for: turn)
 
             return AgentResponse(

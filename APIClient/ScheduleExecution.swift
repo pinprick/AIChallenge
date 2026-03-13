@@ -1,5 +1,9 @@
 import Foundation
 
+extension Notification.Name {
+    static let scheduledTaskBindingsChanged = Notification.Name("scheduledTaskBindingsChanged")
+}
+
 struct CityCoordinate: Equatable {
     let latitude: Double
     let longitude: Double
@@ -149,6 +153,157 @@ struct ScheduleExecutionOutcome {
     let createdTask: WeatherTaskCreationResult?
 }
 
+protocol ScheduledTaskPollingControlling: AnyObject {
+    func start()
+    func stop()
+}
+
+final class ScheduledTaskRegistry {
+    private let store: any ChatStoreProtocol
+    private(set) var activeBindingsByTaskID: [String: ScheduledTaskBinding] = [:]
+
+    init(store: any ChatStoreProtocol) {
+        self.store = store
+        reloadFromStore()
+    }
+
+    var hasActiveTasks: Bool {
+        !activeBindingsByTaskID.isEmpty
+    }
+
+    var activeTaskCount: Int {
+        activeBindingsByTaskID.count
+    }
+
+    var activeBindings: [ScheduledTaskBinding] {
+        Array(activeBindingsByTaskID.values)
+    }
+
+    func reloadFromStore() {
+        do {
+            let summaries = try store.loadChats()
+            var updatedBindings: [String: ScheduledTaskBinding] = [:]
+            for summary in summaries {
+                let chat = try store.loadChat(id: summary.id)
+                for binding in chat.scheduledTaskBindings {
+                    updatedBindings[binding.taskID] = binding
+                }
+            }
+            activeBindingsByTaskID = updatedBindings
+        } catch {
+            debugLog("registry reload failed: \(error.localizedDescription)")
+            activeBindingsByTaskID = [:]
+        }
+    }
+
+    private func debugLog(_ message: String) {
+        print("🗂️ ScheduledTaskRegistry \(message)")
+    }
+}
+
+final class ScheduledTaskPollingCoordinator: NSObject {
+    private let pollingService: any ScheduledTaskPollingControlling
+    private let registry: ScheduledTaskRegistry
+    private let notificationCenter: NotificationCenter
+    private var isAppActive: Bool = false
+    private var isPollingRunning: Bool = false
+
+    init(
+        pollingService: any ScheduledTaskPollingControlling,
+        registry: ScheduledTaskRegistry,
+        notificationCenter: NotificationCenter = .default
+    ) {
+        self.pollingService = pollingService
+        self.registry = registry
+        self.notificationCenter = notificationCenter
+        super.init()
+
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(handleScheduledTaskBindingsChanged),
+            name: .scheduledTaskBindingsChanged,
+            object: nil
+        )
+        notificationCenter.addObserver(
+            self,
+            selector: #selector(handleChatDeleted),
+            name: .chatDeleted,
+            object: nil
+        )
+    }
+
+    deinit {
+        notificationCenter.removeObserver(self)
+    }
+
+    var hasActiveScheduledTasks: Bool {
+        registry.hasActiveTasks
+    }
+
+    var shouldRunPolling: Bool {
+        isAppActive && registry.hasActiveTasks
+    }
+
+    func appDidBecomeActive() {
+        isAppActive = true
+        registry.reloadFromStore()
+        reconcile(reason: "app became active")
+    }
+
+    func appDidBecomeInactive() {
+        isAppActive = false
+        reconcile(reason: "app moved to background")
+    }
+
+    func scheduledTasksDidChange() {
+        registry.reloadFromStore()
+        reconcile(reason: "scheduled tasks changed")
+    }
+
+    @objc
+    private func handleScheduledTaskBindingsChanged() {
+        scheduledTasksDidChange()
+    }
+
+    @objc
+    private func handleChatDeleted() {
+        registry.reloadFromStore()
+        reconcile(reason: "chat deleted")
+    }
+
+    private func reconcile(reason: String) {
+        if shouldRunPolling {
+            guard !isPollingRunning else {
+                debugLog("Polling unchanged: already running (\(reason), activeTasks=\(registry.activeTaskCount))")
+                return
+            }
+            pollingService.start()
+            isPollingRunning = true
+            debugLog("Polling started: \(reason), app active and \(registry.activeTaskCount) active scheduled task(s) present")
+            return
+        }
+
+        guard isPollingRunning else {
+            let explanation = isAppActive
+                ? "no active scheduled tasks"
+                : "app inactive"
+            debugLog("Polling not started: \(explanation) (\(reason))")
+            return
+        }
+
+        pollingService.stop()
+        isPollingRunning = false
+        let stopReason = isAppActive
+            ? "no active scheduled tasks remain"
+            : "app moved to background"
+        debugLog("Polling stopped: \(stopReason) (\(reason))")
+    }
+
+    private func debugLog(_ message: String) {
+        print("🎛️ ScheduledTaskPollingCoordinator \(message)")
+    }
+}
+
 protocol ScheduleActionExecuting {
     func execute(scheduleResponse: ScheduleLLMResponse, chatID: UUID) async -> Result<ScheduleExecutionOutcome, Error>
 }
@@ -228,7 +383,7 @@ final class ScheduleActionExecutor: ScheduleActionExecuting {
     }
 }
 
-final class ScheduledTaskPollingService {
+final class ScheduledTaskPollingService: ScheduledTaskPollingControlling {
     private let store: any ChatStoreProtocol
     private let mcpService: any MCPServicing
     private let endpointProvider: () -> String

@@ -243,6 +243,10 @@ struct SettingsView: View {
                     WeatherToolView()
                 }
 
+                NavigationLink("MCP Pipeline Demo") {
+                    PipelineDemoView()
+                }
+
                 TextField("MCP endpoint", text: $mcpServerURL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

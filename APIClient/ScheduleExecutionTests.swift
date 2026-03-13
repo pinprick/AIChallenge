@@ -196,6 +196,208 @@ final class ScheduleExecutionTests: XCTestCase {
         XCTAssertEqual(mcp.recordedCalls.map(\.name), ["list_ready_task_results"])
     }
 
+    func testCoordinatorDoesNotStartPollingWhenAppBecomesActiveWithoutTasks() {
+        let store = InMemoryChatStore(chat: Chat(id: UUID(), title: "Chat"))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: NotificationCenter()
+        )
+
+        coordinator.appDidBecomeActive()
+
+        XCTAssertEqual(polling.startCount, 0)
+        XCTAssertEqual(polling.stopCount, 0)
+        XCTAssertFalse(coordinator.hasActiveScheduledTasks)
+        XCTAssertFalse(coordinator.shouldRunPolling)
+    }
+
+    func testCoordinatorStartsPollingWhenAppBecomesActiveWithTasks() {
+        let chatID = UUID()
+        let store = InMemoryChatStore(chat: Chat(
+            id: chatID,
+            title: "Weather chat",
+            scheduledTaskBindings: [
+                ScheduledTaskBinding(
+                    taskID: "task_123",
+                    chatID: chatID,
+                    kind: .weather,
+                    title: "Hourly weather",
+                    createdAt: Date()
+                )
+            ]
+        ))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: NotificationCenter()
+        )
+
+        coordinator.appDidBecomeActive()
+
+        XCTAssertEqual(polling.startCount, 1)
+        XCTAssertEqual(polling.stopCount, 0)
+        XCTAssertTrue(coordinator.hasActiveScheduledTasks)
+        XCTAssertTrue(coordinator.shouldRunPolling)
+    }
+
+    func testCoordinatorStartsPollingWhenFirstTaskAppearsWhileAppIsActive() throws {
+        let chatID = UUID()
+        let store = InMemoryChatStore(chat: Chat(id: chatID, title: "Weather chat"))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: NotificationCenter()
+        )
+
+        coordinator.appDidBecomeActive()
+        XCTAssertEqual(polling.startCount, 0)
+
+        var chat = try store.loadChat(id: chatID)
+        chat.scheduledTaskBindings = [
+            ScheduledTaskBinding(
+                taskID: "task_123",
+                chatID: chatID,
+                kind: .weather,
+                title: "Hourly weather",
+                createdAt: Date()
+            )
+        ]
+        try store.save(chat: chat)
+
+        coordinator.scheduledTasksDidChange()
+
+        XCTAssertEqual(polling.startCount, 1)
+        XCTAssertEqual(polling.stopCount, 0)
+        XCTAssertTrue(coordinator.hasActiveScheduledTasks)
+    }
+
+    func testCoordinatorStopsPollingWhenLastTaskIsRemoved() throws {
+        let chatID = UUID()
+        let store = InMemoryChatStore(chat: Chat(
+            id: chatID,
+            title: "Weather chat",
+            scheduledTaskBindings: [
+                ScheduledTaskBinding(
+                    taskID: "task_123",
+                    chatID: chatID,
+                    kind: .weather,
+                    title: "Hourly weather",
+                    createdAt: Date()
+                )
+            ]
+        ))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: NotificationCenter()
+        )
+
+        coordinator.appDidBecomeActive()
+        XCTAssertEqual(polling.startCount, 1)
+
+        var chat = try store.loadChat(id: chatID)
+        chat.scheduledTaskBindings = []
+        try store.save(chat: chat)
+
+        coordinator.scheduledTasksDidChange()
+
+        XCTAssertEqual(polling.stopCount, 1)
+        XCTAssertFalse(coordinator.hasActiveScheduledTasks)
+        XCTAssertFalse(coordinator.shouldRunPolling)
+    }
+
+    func testCoordinatorStopsOnBackgroundAndRestartsOnActiveWhenTasksExist() {
+        let chatID = UUID()
+        let store = InMemoryChatStore(chat: Chat(
+            id: chatID,
+            title: "Weather chat",
+            scheduledTaskBindings: [
+                ScheduledTaskBinding(
+                    taskID: "task_123",
+                    chatID: chatID,
+                    kind: .weather,
+                    title: "Hourly weather",
+                    createdAt: Date()
+                )
+            ]
+        ))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: NotificationCenter()
+        )
+
+        coordinator.appDidBecomeActive()
+        coordinator.appDidBecomeInactive()
+        coordinator.appDidBecomeActive()
+
+        XCTAssertEqual(polling.startCount, 2)
+        XCTAssertEqual(polling.stopCount, 1)
+    }
+
+    func testCoordinatorDoesNotStartAfterBackgroundReturnWhenNoTasksExist() {
+        let store = InMemoryChatStore(chat: Chat(id: UUID(), title: "Chat"))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: NotificationCenter()
+        )
+
+        coordinator.appDidBecomeActive()
+        coordinator.appDidBecomeInactive()
+        coordinator.appDidBecomeActive()
+
+        XCTAssertEqual(polling.startCount, 0)
+        XCTAssertEqual(polling.stopCount, 0)
+    }
+
+    func testCoordinatorStopsPollingAfterDeletingChatWithLastTask() async throws {
+        let chatID = UUID()
+        let center = NotificationCenter()
+        let store = InMemoryChatStore(chat: Chat(
+            id: chatID,
+            title: "Weather chat",
+            scheduledTaskBindings: [
+                ScheduledTaskBinding(
+                    taskID: "task_123",
+                    chatID: chatID,
+                    kind: .weather,
+                    title: "Hourly weather",
+                    createdAt: Date()
+                )
+            ]
+        ))
+        let registry = ScheduledTaskRegistry(store: store)
+        let polling = MockPollingController()
+        let coordinator = ScheduledTaskPollingCoordinator(
+            pollingService: polling,
+            registry: registry,
+            notificationCenter: center
+        )
+
+        coordinator.appDidBecomeActive()
+        XCTAssertEqual(polling.startCount, 1)
+
+        try await store.deleteChat(id: chatID)
+        center.post(name: .chatDeleted, object: chatID)
+
+        XCTAssertEqual(polling.stopCount, 1)
+        XCTAssertFalse(coordinator.hasActiveScheduledTasks)
+    }
+
     private func makeWeatherScheduleResponse(
         city: String,
         kind: ScheduleKind,
@@ -239,6 +441,19 @@ private final class MockMCPService: MCPServicing {
             return try result.get()
         }
         throw MCPToolDecodingError.missingPayload
+    }
+}
+
+private final class MockPollingController: ScheduledTaskPollingControlling {
+    private(set) var startCount: Int = 0
+    private(set) var stopCount: Int = 0
+
+    func start() {
+        startCount += 1
+    }
+
+    func stop() {
+        stopCount += 1
     }
 }
 

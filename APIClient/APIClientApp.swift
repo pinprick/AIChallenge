@@ -16,6 +16,8 @@ struct APIClientApp: App {
     private let openAIClient: OpenAIClient
     private let keychainManager: KeychainManager
     private let scheduledTaskPollingService: ScheduledTaskPollingService
+    private let scheduledTaskRegistry: ScheduledTaskRegistry
+    private let scheduledTaskPollingCoordinator: ScheduledTaskPollingCoordinator
 
     init() {
         self.chatStore = FileChatStore()
@@ -24,6 +26,11 @@ struct APIClientApp: App {
         self.openAIClient = OpenAIClient()
         self.keychainManager = KeychainManager()
         self.scheduledTaskPollingService = ScheduledTaskPollingService(store: chatStore)
+        self.scheduledTaskRegistry = ScheduledTaskRegistry(store: chatStore)
+        self.scheduledTaskPollingCoordinator = ScheduledTaskPollingCoordinator(
+            pollingService: scheduledTaskPollingService,
+            registry: scheduledTaskRegistry
+        )
     }
 
     var body: some Scene {
@@ -39,11 +46,11 @@ struct APIClientApp: App {
         .onChange(of: scenePhase) { newPhase in
             switch newPhase {
             case .active:
-                scheduledTaskPollingService.start()
+                scheduledTaskPollingCoordinator.appDidBecomeActive()
             case .inactive, .background:
-                scheduledTaskPollingService.stop()
+                scheduledTaskPollingCoordinator.appDidBecomeInactive()
             @unknown default:
-                scheduledTaskPollingService.stop()
+                scheduledTaskPollingCoordinator.appDidBecomeInactive()
             }
         }
     }
