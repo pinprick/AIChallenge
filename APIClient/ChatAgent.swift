@@ -26,6 +26,7 @@ final class ChatAgent {
     private let contextCompressor: ContextCompressor
     private let profileDetector: any TaskProfileDetecting
     private let scheduleExecutor: any ScheduleActionExecuting
+    private let mcpOrchestrator: any MCPOrchestrating
 
     var id: UUID { chat.id }
     var title: String { chat.title }
@@ -45,6 +46,7 @@ final class ChatAgent {
     var executionArtifact: ExecutionArtifact? { chat.executionArtifact }
     var validationArtifact: ValidationArtifact? { chat.validationArtifact }
     var invariantViolations: [InvariantViolation] { chat.invariantViolations }
+    var agentRunTraces: [AgentRunTrace] { chat.agentRunTraces }
     var currentBranchId: UUID? { chat.branchState?.currentBranchId }
     var branches: [BranchState] { chat.branchSummaries() }
 
@@ -57,7 +59,8 @@ final class ChatAgent {
         apiKeyProvider: @escaping () -> String?,
         contextCompressor: ContextCompressor = ContextCompressor(),
         profileDetector: any TaskProfileDetecting = TaskProfileDetector(),
-        scheduleExecutor: any ScheduleActionExecuting = ScheduleActionExecutor()
+        scheduleExecutor: any ScheduleActionExecuting = ScheduleActionExecutor(),
+        mcpOrchestrator: any MCPOrchestrating = MCPOrchestrator.shared
     ) {
         self.chat = chat
         self.store = store
@@ -70,6 +73,7 @@ final class ChatAgent {
         self.contextCompressor = contextCompressor
         self.profileDetector = profileDetector
         self.scheduleExecutor = scheduleExecutor
+        self.mcpOrchestrator = mcpOrchestrator
     }
 
     func send(
@@ -257,17 +261,20 @@ final class ChatAgent {
         let start = DispatchTime.now().uptimeNanoseconds
 
         do {
-            var response = try await client.sendConversation(
+            var executionOutcome = try await executeModelLoop(
                 messages: requestMessagesForSend,
                 apiKey: apiKey,
-                model: modelName,
-                options: options
+                modelName: modelName,
+                options: options,
+                userText: trimmed
             )
+            var response = executionOutcome.response
             verboseLog("🧠 raw_llm_response=\n\(response.text)")
             let invariantsEngine = InvariantsEngine()
             var violations = invariantsEngine.violations(for: response.text, invariants: resolvedInvariants)
             verboseLog("🧠 invariant_violations=\(violations.isEmpty ? "none" : violations.map(\.description).joined(separator: " | "))")
-            if !violations.isEmpty {
+            let usedMCPTools = executionOutcome.trace.steps.contains { $0.actionType == .toolCall }
+            if !violations.isEmpty && !usedMCPTools {
                 let retrySystemMessage = Message(
                     role: .system,
                     content: invariantsEngine.violationsInstruction(violations)
@@ -307,9 +314,11 @@ final class ChatAgent {
                     try? store.save(chat: chat)
                     throw error
                 }
+            } else if !violations.isEmpty {
+                chat.invariantViolations = violations
             }
 
-            chat.invariantViolations = []
+            chat.invariantViolations = usedMCPTools ? violations : []
             let parsedResponse = LLMResponseParser.parse(
                 response.text,
                 expectedProfile: chat.taskContext?.effectiveProfile
@@ -328,6 +337,10 @@ final class ChatAgent {
             }()
             let turnID = UUID()
             chat.lastScheduleResponse = parsedResponse.scheduleResponse
+            executionOutcome.trace.finalAnswer = assistantVisibleText
+            executionOutcome.trace.status = .success
+            executionOutcome.trace.totalDurationMs = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            chat.agentRunTraces.append(executionOutcome.trace)
 
             if var task = chat.taskContext {
                 if task.effectiveProfile == .schedule, let scheduleResponse = parsedResponse.scheduleResponse {
@@ -468,6 +481,57 @@ final class ChatAgent {
                 modelId: modelName,
                 turn: turn
             )
+        } catch let error as AgentToolLoopError {
+            let end = DispatchTime.now().uptimeNanoseconds
+            let latencyMs = Int((end - start) / 1_000_000)
+            let errorText = error.message
+            let overflowError = isOverflowError(errorText)
+
+            var trace = error.trace
+            trace.status = .failure
+            trace.totalDurationMs = latencyMs
+            chat.agentRunTraces.append(trace)
+
+            let costs = ModelCatalog.cost(
+                inputTokens: plannedInputTokens,
+                outputTokens: 0,
+                modelName: modelName
+            )
+
+            let metrics = TurnMetrics(
+                userMessageTokens: userMessageTokens,
+                historyTokens: historyTokens,
+                systemTokens: systemTokens,
+                plannedInputTokens: plannedInputTokens,
+                requestInputTokens: plannedInputTokens,
+                responseOutputTokens: 0,
+                totalTokens: plannedInputTokens,
+                costInput: costs?.input,
+                costOutput: costs?.output,
+                costTotal: costs?.total,
+                modelName: modelName,
+                tokenCountMode: mode.rawValue,
+                isLocalEstimate: mode == .localEstimate,
+                timestamp: timestamp,
+                latencyMs: latencyMs,
+                overflowPlanned: overflowPlanned,
+                overflowError: overflowError,
+                errorDescription: errorText
+            )
+
+            let turn = TurnRecord(
+                userText: trimmed,
+                requestInputDump: requestInputDump,
+                responseText: nil,
+                rawError: errorText,
+                metrics: metrics
+            )
+            chat.turns.append(turn)
+            chat.updatedAt = Date()
+            try? store.save(chat: chat)
+            printLog(for: turn)
+
+            throw OpenAIClientError.apiError(errorText)
         } catch {
             let end = DispatchTime.now().uptimeNanoseconds
             let latencyMs = Int((end - start) / 1_000_000)
@@ -1006,6 +1070,152 @@ final class ChatAgent {
         }
     }
 
+    private func executeModelLoop(
+        messages: [Message],
+        apiKey: String,
+        modelName: String,
+        options: Options,
+        userText: String
+    ) async throws -> ToolLoopOutcome {
+        let availableTools = await mcpOrchestrator.availableTools()
+        let toolDefinitions = availableTools.map { descriptor in
+            OpenAIClient.FunctionToolDefinition(
+                name: descriptor.name,
+                description: descriptor.description,
+                parameters: descriptor.inputSchema ?? .object([
+                    "type": .string("object"),
+                    "properties": .object([:])
+                ])
+            )
+        }
+
+        var trace = AgentRunTrace(userText: userText)
+        var responseID: String?
+        var input: OpenAIClient.ResponsesInput = .conversation(OpenAIClient.makeAPIInputMessages(from: messages))
+        var totalInputTokens = 0
+        var totalOutputTokens = 0
+        var nextStepIndex = 1
+
+        for _ in 0..<8 {
+            let modelResponse = try await client.sendToolConversation(
+                input: input,
+                previousResponseID: responseID,
+                apiKey: apiKey,
+                model: modelName,
+                options: options,
+                tools: toolDefinitions
+            )
+
+            totalInputTokens += modelResponse.usage.inputTokens
+            totalOutputTokens += modelResponse.usage.outputTokens
+            responseID = modelResponse.responseID
+
+            if modelResponse.toolCalls.isEmpty {
+                let finalText = modelResponse.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                trace.steps.append(
+                    AgentExecutionTraceStep(
+                        stepIndex: nextStepIndex,
+                        actionType: .finalAnswer,
+                        resultSummary: finalText.condensedSummary(limit: 200),
+                        durationMs: 0,
+                        status: .success
+                    )
+                )
+
+                return ToolLoopOutcome(
+                    response: OpenAIResponse(
+                        text: finalText,
+                        usage: OpenAIResponse.Usage(
+                            inputTokens: totalInputTokens,
+                            outputTokens: totalOutputTokens
+                        )
+                    ),
+                    trace: trace
+                )
+            }
+
+            var toolOutputs: [OpenAIClient.APIInputItem] = []
+
+            for toolCall in modelResponse.toolCalls {
+                let executionStart = DispatchTime.now().uptimeNanoseconds
+                let argumentSummary = toolCall.arguments.condensedSummary(limit: 120)
+
+                do {
+                    let arguments = try RawJSONValue.parseObjectString(toolCall.arguments)
+                    let execution = try await mcpOrchestrator.executeTool(
+                        namedPublicName: toolCall.name,
+                        arguments: arguments
+                    )
+
+                    toolOutputs.append(
+                        .functionCallOutput(
+                            callID: toolCall.callID,
+                            output: execution.result.modelOutputText
+                        )
+                    )
+
+                    trace.steps.append(
+                        AgentExecutionTraceStep(
+                            stepIndex: nextStepIndex,
+                            actionType: .toolCall,
+                            toolName: toolCall.name,
+                            routedServerName: execution.serverName,
+                            argumentsSummary: argumentSummary,
+                            resultSummary: execution.result.summaryText,
+                            durationMs: execution.durationMs,
+                            status: .success
+                        )
+                    )
+                } catch {
+                    let end = DispatchTime.now().uptimeNanoseconds
+                    let durationMs = Int((end - executionStart) / 1_000_000)
+                    let errorMessage = error.localizedDescription
+                    let errorOutput = "{\"ok\":false,\"error\":\(jsonEscapedString(errorMessage))}"
+
+                    toolOutputs.append(
+                        .functionCallOutput(
+                            callID: toolCall.callID,
+                            output: errorOutput
+                        )
+                    )
+
+                    trace.steps.append(
+                        AgentExecutionTraceStep(
+                            stepIndex: nextStepIndex,
+                            actionType: .toolCall,
+                            toolName: toolCall.name,
+                            routedServerName: nil,
+                            argumentsSummary: argumentSummary,
+                            resultSummary: errorMessage.condensedSummary(limit: 160),
+                            durationMs: durationMs,
+                            status: .failure,
+                            detail: errorMessage
+                        )
+                    )
+                }
+
+                nextStepIndex += 1
+            }
+
+            input = .items(toolOutputs)
+        }
+
+        trace.steps.append(
+            AgentExecutionTraceStep(
+                stepIndex: nextStepIndex,
+                actionType: .error,
+                resultSummary: "Reached maximum tool iterations.",
+                durationMs: 0,
+                status: .failure,
+                detail: "The agent hit the MCP step limit before producing a final answer."
+            )
+        )
+        throw AgentToolLoopError(
+            message: "Reached MCP tool step limit (8) before a final answer.",
+            trace: trace
+        )
+    }
+
     private func scheduleResponseSchema() -> JSONValue {
         .object([
             "type": .string("object"),
@@ -1320,6 +1530,11 @@ final class ChatAgent {
         print(text)
     }
 
+    private func jsonEscapedString(_ value: String) -> String {
+        let data = try? JSONEncoder().encode(value)
+        return String(data: data ?? Data("null".utf8), encoding: .utf8) ?? "\"\""
+    }
+
     private static func benchmarkScenario12Messages() -> [String] {
         [
             "Мы собираем ТЗ для мобильного приложения. Нужен MVP для iOS.",
@@ -1342,6 +1557,11 @@ private struct AgentState {
     var turnNumber: Int = 0
     var planApproved: Bool = false
     var finishApproved: Bool = false
+}
+
+private struct ToolLoopOutcome {
+    let response: OpenAIResponse
+    var trace: AgentRunTrace
 }
 
 private struct FallbackTokenCounter: TokenCounter {

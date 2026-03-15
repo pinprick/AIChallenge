@@ -56,7 +56,8 @@ struct ChatDetailView: View {
                         responseSection(
                             artifacts: agent.taskArtifacts,
                             rawJSON: agent.lastRawJSONResponse,
-                            scheduleResponse: agent.lastScheduleResponse
+                            scheduleResponse: agent.lastScheduleResponse,
+                            latestTrace: agent.agentRunTraces.last
                         )
                     }
                 }
@@ -166,6 +167,16 @@ struct ChatDetailView: View {
                     TaskArtifactsView(chatId: chatId, store: store)
                 } label: {
                     Text("Artifacts")
+                }
+            }
+
+            ToolbarItem(placement: .topBarTrailing) {
+                if let agent {
+                    NavigationLink {
+                        ExecutionTraceListView(traces: agent.agentRunTraces)
+                    } label: {
+                        Text("Trace")
+                    }
                 }
             }
 
@@ -376,11 +387,16 @@ struct ChatDetailView: View {
     private func responseSection(
         artifacts: [TaskArtifact],
         rawJSON: String?,
-        scheduleResponse: ScheduleLLMResponse?
+        scheduleResponse: ScheduleLLMResponse?,
+        latestTrace: AgentRunTrace?
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let scheduleResponse {
                 scheduleDebugCard(scheduleResponse)
+            }
+
+            if let latestTrace {
+                latestTraceCard(latestTrace)
             }
 
             Picker("Response", selection: $responseMode) {
@@ -425,6 +441,26 @@ struct ChatDetailView: View {
         .padding(10)
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func latestTraceCard(_ trace: AgentRunTrace) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Latest Execution Trace")
+                .font(.subheadline.weight(.semibold))
+            Text("\(trace.steps.count) steps • \(trace.totalDurationMs) ms • \(trace.status.rawValue)")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+
+            ForEach(trace.steps.prefix(4)) { step in
+                Text("Step \(step.stepIndex): \((step.toolName ?? step.resultSummary ?? step.actionType.rawValue).condensedSummary(limit: 90))")
+                    .font(.footnote)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder

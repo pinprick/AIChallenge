@@ -64,7 +64,11 @@ struct MCPToolContent: Codable {
 }
 
 struct MCPToolDescriptor: Codable {
+    let id: String?
+    let serverID: UUID?
+    let serverName: String?
     let name: String
+    let originalName: String?
     let description: String?
     let inputSchema: RawJSONValue?
 }
@@ -228,5 +232,75 @@ extension MCPToolCallResult {
         }
 
         throw MCPToolDecodingError.missingPayload
+    }
+
+    var modelOutputText: String {
+        if let structuredContent,
+           let pretty = structuredContent.prettyPrintedString(),
+           !pretty.isEmpty {
+            return pretty
+        }
+
+        let text = content?
+            .compactMap(\.text)
+            .joined(separator: "\n\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let text, !text.isEmpty {
+            return text
+        }
+
+        return "{\"ok\":true}"
+    }
+
+    var summaryText: String {
+        modelOutputText.condensedSummary(limit: 160)
+    }
+}
+
+extension MCPToolDescriptor {
+    var resolvedID: String {
+        id ?? name
+    }
+
+    var resolvedServerName: String {
+        serverName ?? "Unknown Server"
+    }
+
+    var resolvedOriginalName: String {
+        originalName ?? name
+    }
+}
+
+extension RawJSONValue {
+    static func parseObjectString(_ text: String) throws -> [String: RawJSONValue] {
+        guard let data = text.data(using: .utf8) else {
+            throw MCPToolDecodingError.invalidPayload
+        }
+
+        let decoded = try JSONDecoder().decode(RawJSONValue.self, from: data)
+        guard case .object(let object) = decoded else {
+            throw MCPToolDecodingError.invalidPayload
+        }
+        return object
+    }
+
+    func condensedSummary(limit: Int = 120) -> String {
+        let raw = prettyPrintedString() ?? String(describing: foundationValue())
+        return raw.condensedSummary(limit: limit)
+    }
+}
+
+extension String {
+    func condensedSummary(limit: Int = 120) -> String {
+        let squashed = replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        guard squashed.count > limit else { return squashed }
+        let index = squashed.index(squashed.startIndex, offsetBy: limit)
+        return String(squashed[..<index]) + "..."
     }
 }

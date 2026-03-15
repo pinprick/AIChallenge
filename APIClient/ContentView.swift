@@ -59,12 +59,14 @@ struct ContentView: View {
     }
 }
 
-#Preview {
-    ContentView(
-        store: FileChatStore(),
-        projectStore: LocalProjectStore.shared,
-        userMemoryStore: LocalUserMemoryStore.shared,
-        client: OpenAIClient(),
-        keychain: KeychainManager()
-    )
+struct ContentView_Previews: PreviewProvider {
+    static var previews: some View {
+        ContentView(
+            store: FileChatStore(),
+            projectStore: LocalProjectStore.shared,
+            userMemoryStore: LocalUserMemoryStore.shared,
+            client: OpenAIClient(),
+            keychain: KeychainManager()
+        )
+    }
 }

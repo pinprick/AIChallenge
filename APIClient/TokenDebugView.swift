@@ -335,12 +335,14 @@ struct TurnRecordDetailView: View {
     }
 }
 
-#Preview {
-    NavigationStack {
-        TokenDebugView(
-            store: FileChatStore(),
-            client: OpenAIClient(),
-            keychain: KeychainManager()
-        )
+struct TokenDebugView_Previews: PreviewProvider {
+    static var previews: some View {
+        NavigationStack {
+            TokenDebugView(
+                store: FileChatStore(),
+                client: OpenAIClient(),
+                keychain: KeychainManager()
+            )
+        }
     }
 }

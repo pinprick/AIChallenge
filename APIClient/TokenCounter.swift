@@ -101,6 +101,8 @@ actor RemoteTokenCounter: TokenCounter {
             return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .conversation(let messages):
             return messages.isEmpty
+        case .items(let items):
+            return items.isEmpty
         }
     }
 }

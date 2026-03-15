@@ -7,6 +7,7 @@ struct Chat: Codable, Identifiable {
     var turns: [TurnRecord]
     var summaryBlocks: [SummaryBlock]
     var benchmarkEntries: [BenchmarkEntry]
+    var agentRunTraces: [AgentRunTrace]
     var taskContext: TaskContext?
     var taskArtifacts: [TaskArtifact]
     var lastRawJSONResponse: String?
@@ -35,6 +36,7 @@ struct Chat: Codable, Identifiable {
         turns: [TurnRecord] = [],
         summaryBlocks: [SummaryBlock] = [],
         benchmarkEntries: [BenchmarkEntry] = [],
+        agentRunTraces: [AgentRunTrace] = [],
         taskContext: TaskContext? = nil,
         taskArtifacts: [TaskArtifact] = [],
         lastRawJSONResponse: String? = nil,
@@ -62,6 +64,7 @@ struct Chat: Codable, Identifiable {
         self.turns = turns
         self.summaryBlocks = summaryBlocks
         self.benchmarkEntries = benchmarkEntries
+        self.agentRunTraces = agentRunTraces
         self.taskContext = taskContext
         self.taskArtifacts = taskArtifacts
         self.lastRawJSONResponse = lastRawJSONResponse
@@ -91,6 +94,7 @@ struct Chat: Codable, Identifiable {
         case turns
         case summaryBlocks
         case benchmarkEntries
+        case agentRunTraces
         case taskContext
         case taskArtifacts
         case lastRawJSONResponse
@@ -122,6 +126,7 @@ struct Chat: Codable, Identifiable {
         turns = try container.decodeIfPresent([TurnRecord].self, forKey: .turns) ?? []
         summaryBlocks = try container.decodeIfPresent([SummaryBlock].self, forKey: .summaryBlocks) ?? []
         benchmarkEntries = try container.decodeIfPresent([BenchmarkEntry].self, forKey: .benchmarkEntries) ?? []
+        agentRunTraces = try container.decodeIfPresent([AgentRunTrace].self, forKey: .agentRunTraces) ?? []
         taskContext = try container.decodeIfPresent(TaskContext.self, forKey: .taskContext)
         taskArtifacts = try container.decodeIfPresent([TaskArtifact].self, forKey: .taskArtifacts) ?? []
         lastRawJSONResponse = try container.decodeIfPresent(String.self, forKey: .lastRawJSONResponse)

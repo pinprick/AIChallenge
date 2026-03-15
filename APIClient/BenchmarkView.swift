@@ -136,8 +136,10 @@ struct BenchmarkView: View {
     }
 }
 
-#Preview {
-    NavigationStack {
-        BenchmarkView()
+struct BenchmarkView_Previews: PreviewProvider {
+    static var previews: some View {
+        NavigationStack {
+            BenchmarkView()
+        }
     }
 }

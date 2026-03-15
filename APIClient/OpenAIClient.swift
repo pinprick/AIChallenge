@@ -113,10 +113,30 @@ struct OpenAIResponse {
 }
 
 struct OpenAIClient: OpenAIClientProtocol {
+    struct FunctionToolDefinition: Encodable {
+        let type: String = "function"
+        let name: String
+        let description: String?
+        let parameters: RawJSONValue
+    }
+
+    struct FunctionToolCall {
+        let callID: String
+        let name: String
+        let arguments: String
+    }
+
+    struct ToolEnabledResponse {
+        let responseID: String
+        let text: String
+        let usage: OpenAIResponse.Usage
+        let toolCalls: [FunctionToolCall]
+    }
 
     enum ResponsesInput: Encodable {
         case text(String)
         case conversation([APIInputMessage])
+        case items([APIInputItem])
 
         func encode(to encoder: Encoder) throws {
             var container = encoder.singleValueContainer()
@@ -125,6 +145,8 @@ struct OpenAIClient: OpenAIClientProtocol {
                 try container.encode(value)
             case .conversation(let messages):
                 try container.encode(messages)
+            case .items(let items):
+                try container.encode(items)
             }
         }
     }
@@ -139,21 +161,42 @@ struct OpenAIClient: OpenAIClientProtocol {
         let text: String
     }
 
+    enum APIInputItem: Encodable {
+        case functionCallOutput(callID: String, output: String)
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: DynamicCodingKey.self)
+
+            switch self {
+            case .functionCallOutput(let callID, let output):
+                try container.encode("function_call_output", forKey: DynamicCodingKey("type"))
+                try container.encode(callID, forKey: DynamicCodingKey("call_id"))
+                try container.encode(output, forKey: DynamicCodingKey("output"))
+            }
+        }
+    }
+
     private struct OpenAIRequest: Encodable {
         let model: String
         let input: ResponsesInput
+        let previousResponseID: String?
         let instructions: String?
         let temperature: Double?
         let maxOutputTokens: Int?
         let text: TextConfig?
+        let tools: [FunctionToolDefinition]?
+        let parallelToolCalls: Bool?
 
         enum CodingKeys: String, CodingKey {
             case model
             case input
+            case previousResponseID = "previous_response_id"
             case instructions
             case temperature
             case maxOutputTokens = "max_output_tokens"
             case text
+            case tools
+            case parallelToolCalls = "parallel_tool_calls"
         }
     }
 
@@ -183,6 +226,31 @@ struct OpenAIClient: OpenAIClientProtocol {
     }
 
     private struct APIResponsePayload: Decodable {
+        struct OutputItem: Decodable {
+            struct Content: Decodable {
+                let type: String?
+                let text: String?
+            }
+
+            let id: String?
+            let type: String
+            let role: String?
+            let name: String?
+            let arguments: String?
+            let callID: String?
+            let content: [Content]?
+
+            enum CodingKeys: String, CodingKey {
+                case id
+                case type
+                case role
+                case name
+                case arguments
+                case callID = "call_id"
+                case content
+            }
+        }
+
         struct Output: Decodable {
             struct Content: Decodable {
                 let text: String?
@@ -200,8 +268,24 @@ struct OpenAIClient: OpenAIClientProtocol {
             }
         }
 
+        let id: String?
         let output: [Output]
+        let outputItems: [OutputItem]
         let usage: Usage?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case output
+            case usage
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decodeIfPresent(String.self, forKey: .id)
+            output = (try? container.decode([Output].self, forKey: .output)) ?? []
+            outputItems = (try? container.decode([OutputItem].self, forKey: .output)) ?? []
+            usage = try container.decodeIfPresent(Usage.self, forKey: .usage)
+        }
     }
 
     private struct OpenAIErrorResponse: Decodable {
@@ -251,6 +335,55 @@ struct OpenAIClient: OpenAIClientProtocol {
             apiKey: apiKey,
             modelId: model,
             options: options
+        )
+    }
+
+    func sendToolConversation(
+        input: ResponsesInput,
+        previousResponseID: String? = nil,
+        apiKey: String,
+        model: String,
+        options: Options = .init(),
+        tools: [FunctionToolDefinition]
+    ) async throws -> ToolEnabledResponse {
+        let payload = try await sendRequest(
+            input: input,
+            previousResponseID: previousResponseID,
+            apiKey: apiKey,
+            modelId: model,
+            options: options,
+            tools: tools
+        )
+
+        let messageTexts: [String] = payload.outputItems.flatMap { item in
+            (item.content ?? []).compactMap { $0.text }
+        }
+
+        let toolCalls = payload.outputItems.compactMap { item -> FunctionToolCall? in
+            guard item.type == "function_call",
+                  let callID = item.callID,
+                  let name = item.name,
+                  let arguments = item.arguments else {
+                return nil
+            }
+            return FunctionToolCall(callID: callID, name: name, arguments: arguments)
+        }
+
+        let text = messageTexts.joined(separator: "\n\n")
+        let usage = OpenAIResponse.Usage(
+            inputTokens: payload.usage?.inputTokens ?? 0,
+            outputTokens: payload.usage?.outputTokens ?? 0
+        )
+
+        if text.isEmpty && toolCalls.isEmpty {
+            throw OpenAIClientError.missingOutput
+        }
+
+        return ToolEnabledResponse(
+            responseID: payload.id ?? UUID().uuidString,
+            text: text,
+            usage: usage,
+            toolCalls: toolCalls
         )
     }
 
@@ -306,6 +439,42 @@ struct OpenAIClient: OpenAIClientProtocol {
     }
 
     private func sendRequest(input: ResponsesInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
+        let payload = try await sendRequest(
+            input: input,
+            previousResponseID: nil,
+            apiKey: apiKey,
+            modelId: modelId,
+            options: options,
+            tools: []
+        )
+
+        let texts: [String] = payload.output.flatMap { output in
+            (output.content ?? []).compactMap { $0.text }
+        }
+
+        guard !texts.isEmpty else {
+            throw OpenAIClientError.missingOutput
+        }
+
+        let usage = OpenAIResponse.Usage(
+            inputTokens: payload.usage?.inputTokens ?? 0,
+            outputTokens: payload.usage?.outputTokens ?? 0
+        )
+
+        return OpenAIResponse(
+            text: texts.joined(separator: "\n\n"),
+            usage: usage
+        )
+    }
+
+    private func sendRequest(
+        input: ResponsesInput,
+        previousResponseID: String?,
+        apiKey: String,
+        modelId: String,
+        options: Options,
+        tools: [FunctionToolDefinition]
+    ) async throws -> APIResponsePayload {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
         }
@@ -329,6 +498,8 @@ struct OpenAIClient: OpenAIClientProtocol {
                     messages[messages.count - 1] = adjustedLast
                 }
                 finalInput = .conversation(messages)
+            case .items(let items):
+                finalInput = .items(items)
             }
         } else {
             finalInput = input
@@ -350,10 +521,13 @@ struct OpenAIClient: OpenAIClientProtocol {
         let body = OpenAIRequest(
             model: modelId,
             input: finalInput,
+            previousResponseID: previousResponseID,
             instructions: options.instructions,
             temperature: options.temperature,
             maxOutputTokens: options.maxOutputTokens,
-            text: textConfig
+            text: textConfig,
+            tools: tools.isEmpty ? nil : tools,
+            parallelToolCalls: tools.isEmpty ? nil : false
         )
         let encoder = JSONEncoder()
         request.httpBody = try encoder.encode(body)
@@ -368,25 +542,7 @@ struct OpenAIClient: OpenAIClientProtocol {
             }
         }
 
-        let decoded = try JSONDecoder().decode(APIResponsePayload.self, from: data)
-
-        let texts: [String] = decoded.output.flatMap { output in
-            (output.content ?? []).compactMap { $0.text }
-        }
-
-        guard !texts.isEmpty else {
-            throw OpenAIClientError.missingOutput
-        }
-
-        let usage = OpenAIResponse.Usage(
-            inputTokens: decoded.usage?.inputTokens ?? 0,
-            outputTokens: decoded.usage?.outputTokens ?? 0
-        )
-
-        return OpenAIResponse(
-            text: texts.joined(separator: "\n\n"),
-            usage: usage
-        )
+        return try JSONDecoder().decode(APIResponsePayload.self, from: data)
     }
 
     static func makeAPIInputMessages(from messages: [Message]) -> [APIInputMessage] {
@@ -404,5 +560,24 @@ struct OpenAIClient: OpenAIClientProtocol {
                 content: [APIInputContent(type: contentType, text: message.content)]
             )
         }
+    }
+}
+
+private struct DynamicCodingKey: CodingKey {
+    var stringValue: String
+    var intValue: Int?
+
+    init(_ stringValue: String) {
+        self.stringValue = stringValue
+        self.intValue = nil
+    }
+
+    init?(stringValue: String) {
+        self.init(stringValue)
+    }
+
+    init?(intValue: Int) {
+        self.stringValue = "\(intValue)"
+        self.intValue = intValue
     }
 }

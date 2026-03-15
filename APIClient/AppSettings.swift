@@ -125,6 +125,7 @@ struct AppSettings {
         static let contextWindowSize = "app_context_window_size"
         static let invariantEnforcementMode = "app_invariant_enforcement_mode"
         static let mcpServerURL = "app_mcp_server_url"
+        static let mcpServerConfigs = "app_mcp_server_configs"
     }
 
     // MARK: - Output format
@@ -360,6 +361,11 @@ struct AppSettings {
     // MARK: - MCP
 
     static func mcpServerURL() -> String {
+        if let first = mcpServerConfigs().first?.endpoint.trimmingCharacters(in: .whitespacesAndNewlines),
+           !first.isEmpty {
+            return first
+        }
+
         if let raw = defaults.string(forKey: Keys.mcpServerURL)?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !raw.isEmpty {
@@ -375,6 +381,51 @@ struct AppSettings {
             return
         }
         defaults.set(trimmed, forKey: Keys.mcpServerURL)
+
+        var configs = mcpServerConfigs()
+        if configs.isEmpty {
+            configs = [.legacyDefault(endpoint: trimmed)]
+        } else {
+            configs[0].endpoint = trimmed
+        }
+        setMCPServerConfigs(configs)
+    }
+
+    static func mcpServerConfigs() -> [MCPServerConfig] {
+        if let data = defaults.data(forKey: Keys.mcpServerConfigs),
+           let decoded = try? JSONDecoder().decode([MCPServerConfig].self, from: data),
+           !decoded.isEmpty {
+            return decoded
+        }
+
+        return [.legacyDefault(endpoint: legacyMCPServerURL())]
+    }
+
+    static func setMCPServerConfigs(_ configs: [MCPServerConfig]) {
+        let normalized = configs.filter {
+            !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !$0.endpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+
+        if normalized.isEmpty {
+            defaults.removeObject(forKey: Keys.mcpServerConfigs)
+            return
+        }
+
+        if let data = try? JSONEncoder().encode(normalized) {
+            defaults.set(data, forKey: Keys.mcpServerConfigs)
+            defaults.set(normalized[0].endpoint.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.mcpServerURL)
+        }
+    }
+
+    private static func legacyMCPServerURL() -> String {
+        if let raw = defaults.string(forKey: Keys.mcpServerURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return raw
+        }
+
+        return "http://127.0.0.1:8000/mcp"
     }
 }
 

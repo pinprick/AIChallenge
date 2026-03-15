@@ -68,19 +68,21 @@ struct BenchmarkResultDetailView: View {
     }
 }
 
-#Preview {
-    NavigationStack {
-        BenchmarkResultDetailView(
-            result: BenchmarkResult(
-                model: "gpt-5.2",
-                latencyMs: 1234,
-                inputTokens: 120,
-                outputTokens: 250,
-                totalTokens: 370,
-                costUSD: 0.0037,
-                tokensPerSecond: 22.5,
-                text: "Full model response text goes here."
+struct BenchmarkResultDetailView_Previews: PreviewProvider {
+    static var previews: some View {
+        NavigationStack {
+            BenchmarkResultDetailView(
+                result: BenchmarkResult(
+                    model: "gpt-5.2",
+                    latencyMs: 1234,
+                    inputTokens: 120,
+                    outputTokens: 250,
+                    totalTokens: 370,
+                    costUSD: 0.0037,
+                    tokensPerSecond: 22.5,
+                    text: "Full model response text goes here."
+                )
             )
-        )
+        }
     }
 }
