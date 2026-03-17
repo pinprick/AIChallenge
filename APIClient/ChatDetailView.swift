@@ -47,6 +47,10 @@ struct ChatDetailView: View {
                 taskPanel(task)
             }
 
+            if let agent, agent.isRAGEnabled {
+                ragEnabledBadge
+            }
+
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(messages) { message in
@@ -692,6 +696,7 @@ struct ChatDetailView: View {
             sessionMessages: agent.messages,
             currentUserMessage: pendingMessage,
             baseInstructions: baseInstructions.isEmpty ? nil : baseInstructions,
+            knowledgeBaseContext: pendingMessage == nil ? agent.lastRAGContext : nil,
             taskContext: agent.taskContext,
             planArtifact: agent.planArtifact,
             executionArtifact: agent.executionArtifact,
@@ -701,6 +706,20 @@ struct ChatDetailView: View {
         )
         let modes = resolvedModes(for: agent.chat)
         promptInspectorPayload = (assembled, modes.wm, modes.lt)
+    }
+
+    private var ragEnabledBadge: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "books.vertical.fill")
+                .foregroundStyle(.blue)
+            Text("RAG enabled for this chat")
+                .font(.caption.weight(.semibold))
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.blue.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
     private func pauseTask() {

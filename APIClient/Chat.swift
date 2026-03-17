@@ -26,6 +26,8 @@ struct Chat: Codable, Identifiable {
     var factsMemory: FactsMemory?
     var branchState: BranchConversationState?
     var systemInstructions: String
+    var isRAGEnabled: Bool
+    var lastRAGContext: String?
     let createdAt: Date
     var updatedAt: Date
 
@@ -55,6 +57,8 @@ struct Chat: Codable, Identifiable {
         factsMemory: FactsMemory? = nil,
         branchState: BranchConversationState? = nil,
         systemInstructions: String = "",
+        isRAGEnabled: Bool = false,
+        lastRAGContext: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -83,6 +87,8 @@ struct Chat: Codable, Identifiable {
         self.factsMemory = factsMemory
         self.branchState = branchState
         self.systemInstructions = systemInstructions
+        self.isRAGEnabled = isRAGEnabled
+        self.lastRAGContext = lastRAGContext
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -113,6 +119,8 @@ struct Chat: Codable, Identifiable {
         case factsMemory
         case branchState
         case systemInstructions
+        case isRAGEnabled
+        case lastRAGContext
         case createdAt
         case updatedAt
     }
@@ -145,6 +153,8 @@ struct Chat: Codable, Identifiable {
         factsMemory = try container.decodeIfPresent(FactsMemory.self, forKey: .factsMemory)
         branchState = try container.decodeIfPresent(BranchConversationState.self, forKey: .branchState)
         systemInstructions = try container.decode(String.self, forKey: .systemInstructions)
+        isRAGEnabled = try container.decodeIfPresent(Bool.self, forKey: .isRAGEnabled) ?? false
+        lastRAGContext = try container.decodeIfPresent(String.self, forKey: .lastRAGContext)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }

@@ -126,6 +126,9 @@ struct AppSettings {
         static let invariantEnforcementMode = "app_invariant_enforcement_mode"
         static let mcpServerURL = "app_mcp_server_url"
         static let mcpServerConfigs = "app_mcp_server_configs"
+        static let ragBaseURL = "app_rag_base_url"
+        static let ragDefaultTopK = "app_rag_default_top_k"
+        static let ragDefaultStrategy = "app_rag_default_strategy"
     }
 
     // MARK: - Output format
@@ -426,6 +429,54 @@ struct AppSettings {
         }
 
         return "http://127.0.0.1:8000/mcp"
+    }
+
+    // MARK: - RAG
+
+    static func ragBaseURL() -> String {
+        if let raw = defaults.string(forKey: Keys.ragBaseURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return raw
+        }
+        return "http://127.0.0.1:8001"
+    }
+
+    static func setRAGBaseURL(_ url: String) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: Keys.ragBaseURL)
+        } else {
+            defaults.set(trimmed, forKey: Keys.ragBaseURL)
+        }
+    }
+
+    static func ragDefaultTopK() -> Int {
+        let value = defaults.integer(forKey: Keys.ragDefaultTopK)
+        if defaults.object(forKey: Keys.ragDefaultTopK) == nil {
+            return 5
+        }
+        return max(1, min(50, value))
+    }
+
+    static func setRAGDefaultTopK(_ value: Int) {
+        defaults.set(max(1, min(50, value)), forKey: Keys.ragDefaultTopK)
+    }
+
+    static func ragDefaultStrategy() -> RAGStrategy? {
+        guard let raw = defaults.string(forKey: Keys.ragDefaultStrategy),
+              !raw.isEmpty else {
+            return nil
+        }
+        return RAGStrategy(rawValue: raw)
+    }
+
+    static func setRAGDefaultStrategy(_ strategy: RAGStrategy?) {
+        if let strategy {
+            defaults.set(strategy.rawValue, forKey: Keys.ragDefaultStrategy)
+        } else {
+            defaults.removeObject(forKey: Keys.ragDefaultStrategy)
+        }
     }
 }
 

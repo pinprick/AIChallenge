@@ -9,6 +9,7 @@ struct PromptAssembler {
         sessionMessages: [Message],
         currentUserMessage: Message?,
         baseInstructions: String?,
+        knowledgeBaseContext: String? = nil,
         taskContext: TaskContext? = nil,
         planArtifact: PlanArtifact? = nil,
         executionArtifact: ExecutionArtifact? = nil,
@@ -59,6 +60,16 @@ struct PromptAssembler {
                 content: invariantSection
             ))
             messages.append(Message(role: .system, content: "[INVARIANTS]\n\(invariantSection)"))
+        }
+
+        if let knowledgeBaseContext = knowledgeBaseContext?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !knowledgeBaseContext.isEmpty {
+            sections.append(makeSection(
+                id: "knowledge_base",
+                title: "Knowledge Base Context",
+                content: knowledgeBaseContext
+            ))
+            messages.append(Message(role: .system, content: knowledgeBaseContext))
         }
 
         if !sessionMessages.isEmpty {

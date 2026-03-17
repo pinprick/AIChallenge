@@ -27,6 +27,7 @@ final class ChatAgent {
     private let profileDetector: any TaskProfileDetecting
     private let scheduleExecutor: any ScheduleActionExecuting
     private let mcpOrchestrator: any MCPOrchestrating
+    private let ragService: any RAGServicing
 
     var id: UUID { chat.id }
     var title: String { chat.title }
@@ -49,6 +50,8 @@ final class ChatAgent {
     var agentRunTraces: [AgentRunTrace] { chat.agentRunTraces }
     var currentBranchId: UUID? { chat.branchState?.currentBranchId }
     var branches: [BranchState] { chat.branchSummaries() }
+    var isRAGEnabled: Bool { chat.isRAGEnabled }
+    var lastRAGContext: String? { chat.lastRAGContext }
 
     init(
         chat: Chat,
@@ -60,7 +63,8 @@ final class ChatAgent {
         contextCompressor: ContextCompressor = ContextCompressor(),
         profileDetector: any TaskProfileDetecting = TaskProfileDetector(),
         scheduleExecutor: any ScheduleActionExecuting = ScheduleActionExecutor(),
-        mcpOrchestrator: any MCPOrchestrating = MCPOrchestrator.shared
+        mcpOrchestrator: any MCPOrchestrating = MCPOrchestrator.shared,
+        ragService: any RAGServicing = RAGService()
     ) {
         self.chat = chat
         self.store = store
@@ -74,6 +78,7 @@ final class ChatAgent {
         self.profileDetector = profileDetector
         self.scheduleExecutor = scheduleExecutor
         self.mcpOrchestrator = mcpOrchestrator
+        self.ragService = ragService
     }
 
     func send(
@@ -112,6 +117,8 @@ final class ChatAgent {
 
         var workingChat = chat
         workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
+        let knowledgeBaseContext = await retrieveKnowledgeBaseContext(for: trimmed)
+        workingChat.lastRAGContext = knowledgeBaseContext
 
         let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !apiKey.isEmpty else {
@@ -148,6 +155,7 @@ final class ChatAgent {
             sessionMessages: fullBuilt.messages,
             currentUserMessage: nil,
             baseInstructions: fullBase,
+            knowledgeBaseContext: knowledgeBaseContext,
             taskContext: workingChat.taskContext,
             planArtifact: workingChat.planArtifact,
             executionArtifact: workingChat.executionArtifact,
@@ -221,6 +229,7 @@ final class ChatAgent {
             verboseLog("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) wm_mode=\(modes.wm.title) lt_mode=\(modes.lt.title) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
             verboseLog("🧠 Task stage=\(workingChat.taskContext?.stage.rawValue ?? "-") paused=\(workingChat.taskContext?.isPaused ?? false) invariants=\(resolvedInvariants.count)")
             verboseLog("🧠 invariant_enforcement_mode=\(invariantEnforcementMode.rawValue)")
+            verboseLog("🧠 rag_enabled=\(workingChat.isRAGEnabled) rag_context_chars=\(knowledgeBaseContext?.count ?? 0)")
             verboseLog("🧠 Prompt sections tokens=\(assembledFull.sections.map { "\($0.id):\($0.tokenEstimate)" }.joined(separator: ", ")) total≈\(assembledFull.totalTokenEstimate)")
             verboseLog("🧠 prompt_before_send=\n\(requestInputDump)")
         }
@@ -1523,6 +1532,34 @@ final class ChatAgent {
 //        print("⚠️ Agent assertion warning: \(text)")
         #endif
 //        print("⚠️ Agent warning: \(text)")
+    }
+
+    private func retrieveKnowledgeBaseContext(for query: String) async -> String? {
+        guard chat.isRAGEnabled else { return nil }
+
+        do {
+            let response = try await ragService.search(
+                request: RAGSearchRequest(
+                    query: query,
+                    topK: AppSettings.ragDefaultTopK(),
+                    strategy: AppSettings.ragDefaultStrategy()
+                )
+            )
+
+            let formatted = RAGContextFormatter.format(
+                results: response.results,
+                maxResults: AppSettings.ragDefaultTopK()
+            )
+            if let formatted {
+                verboseLog("🧠 rag_results=\(response.results.count) formatted_chars=\(formatted.count)")
+            } else {
+                verboseLog("🧠 rag_results=0")
+            }
+            return formatted
+        } catch {
+            verboseLog("🧠 rag_search_failed=\(error.localizedDescription)")
+            return nil
+        }
     }
 
     private func verboseLog(_ text: String) {

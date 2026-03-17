@@ -26,6 +26,7 @@ struct ChatMemorySettingsView: View {
     @State private var chat: Chat?
     @State private var wmMode: OptionalWorkingMode = .projectDefault
     @State private var ltMode: OptionalLongTermMode = .projectDefault
+    @State private var isRAGEnabled: Bool = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -54,12 +55,20 @@ struct ChatMemorySettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+
+                Section("Knowledge Base") {
+                    Toggle("Use RAG", isOn: $isRAGEnabled)
+                    Text(isRAGEnabled ? "Knowledge base retrieval will be added before LLM requests for this chat." : "Chat requests will be sent without knowledge base retrieval.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("Chat Memory")
         .onAppear(perform: load)
         .onChange(of: wmMode) { _ in saveModes() }
         .onChange(of: ltMode) { _ in saveModes() }
+        .onChange(of: isRAGEnabled) { _ in saveModes() }
         .alert("Error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -89,6 +98,7 @@ struct ChatMemorySettingsView: View {
                 case .full: return .full
                 }
             } ?? .projectDefault
+            isRAGEnabled = loaded.isRAGEnabled
         } catch {
             errorMessage = "Failed to load chat memory settings."
         }
@@ -113,11 +123,13 @@ struct ChatMemorySettingsView: View {
             case .full: return .full
             }
         }()
+        chat.isRAGEnabled = isRAGEnabled
 
         chat.updatedAt = Date()
         do {
             try chatStore.save(chat: chat)
             self.chat = chat
+            NotificationCenter.default.post(name: .chatUpdated, object: chat.id)
         } catch {
             errorMessage = "Failed to save chat memory settings."
         }
@@ -145,4 +157,3 @@ struct ChatMemorySettingsView: View {
         return .off
     }
 }
-

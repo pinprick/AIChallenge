@@ -1,5 +1,35 @@
 import SwiftUI
 
+private enum RAGDefaultStrategyOption: String, CaseIterable, Identifiable {
+    case auto
+    case fixed
+    case structured
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto:
+            return "Auto"
+        case .fixed:
+            return "Fixed"
+        case .structured:
+            return "Structured"
+        }
+    }
+
+    var strategy: RAGStrategy? {
+        switch self {
+        case .auto:
+            return nil
+        case .fixed:
+            return .fixed
+        case .structured:
+            return .structured
+        }
+    }
+}
+
 struct SettingsView: View {
     @State private var apiKey: String = ""
     @State private var savedKeyMasked: String? = nil
@@ -26,6 +56,9 @@ struct SettingsView: View {
     @State private var summaryMaxTokens: Double = 500
     @State private var contextStrategyKind: ContextStrategyKind = .slidingWindow
     @State private var contextWindowSize: Int = 14
+    @State private var ragBaseURL: String = ""
+    @State private var ragDefaultTopK: Int = 5
+    @State private var ragDefaultStrategy: RAGDefaultStrategyOption = .auto
     @StateObject private var mcpViewModel = MCPOrchestratorViewModel.shared
 
     private let keychain: KeychainManaging = KeychainManager()
@@ -273,6 +306,25 @@ struct SettingsView: View {
                 }
                 .disabled(mcpViewModel.isRefreshing)
             }
+
+            Section(header: Text("RAG")) {
+                TextField("Base URL", text: $ragBaseURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Stepper("Default top K: \(ragDefaultTopK)", value: $ragDefaultTopK, in: 1...50)
+
+                Picker("Default strategy", selection: $ragDefaultStrategy) {
+                    ForEach(RAGDefaultStrategyOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                NavigationLink("RAG Debug Tools") {
+                    RAGDebugView()
+                }
+            }
         }
         .navigationTitle("Settings")
         .onAppear {
@@ -336,6 +388,15 @@ struct SettingsView: View {
         }
         .onChange(of: contextWindowSize) { newValue in
             AppSettings.setContextWindowSize(newValue)
+        }
+        .onChange(of: ragBaseURL) { newValue in
+            AppSettings.setRAGBaseURL(newValue)
+        }
+        .onChange(of: ragDefaultTopK) { newValue in
+            AppSettings.setRAGDefaultTopK(newValue)
+        }
+        .onChange(of: ragDefaultStrategy) { newValue in
+            AppSettings.setRAGDefaultStrategy(newValue.strategy)
         }
     }
 
@@ -411,6 +472,18 @@ struct SettingsView: View {
         summaryMaxTokens = Double(AppSettings.summaryMaxTokens())
         contextStrategyKind = AppSettings.contextStrategyKind()
         contextWindowSize = AppSettings.contextWindowSize()
+        ragBaseURL = AppSettings.ragBaseURL()
+        ragDefaultTopK = AppSettings.ragDefaultTopK()
+        ragDefaultStrategy = {
+            switch AppSettings.ragDefaultStrategy() {
+            case .fixed:
+                return .fixed
+            case .structured:
+                return .structured
+            case nil:
+                return .auto
+            }
+        }()
 
         // Temperature
         temperature = AppSettings.temperature()
