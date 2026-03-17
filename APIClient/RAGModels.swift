@@ -135,6 +135,15 @@ struct RAGSearchRequest: Codable {
 
 struct RAGSearchResponse: Codable {
     let results: [RAGSearchResult]
+
+    init(results: [RAGSearchResult]) {
+        self.results = results
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        results = try container.decodeIfPresent([RAGSearchResult].self, forKey: .results) ?? []
+    }
 }
 
 struct RAGSearchResult: Codable, Identifiable {
@@ -158,6 +167,35 @@ struct RAGSearchResult: Codable, Identifiable {
         case section
         case chunkID = "chunk_id"
         case strategy
+    }
+
+    init(
+        text: String,
+        score: Double,
+        source: String,
+        title: String,
+        section: String,
+        chunkID: String,
+        strategy: RAGStrategy
+    ) {
+        self.text = text
+        self.score = score
+        self.source = source
+        self.title = title
+        self.section = section
+        self.chunkID = chunkID
+        self.strategy = strategy
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
+        score = try container.decodeIfPresent(Double.self, forKey: .score) ?? 0
+        source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        section = try container.decodeIfPresent(String.self, forKey: .section) ?? ""
+        chunkID = try container.decodeIfPresent(String.self, forKey: .chunkID) ?? ""
+        strategy = try container.decodeIfPresent(RAGStrategy.self, forKey: .strategy) ?? .fixed
     }
 }
 

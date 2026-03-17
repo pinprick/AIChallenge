@@ -115,7 +115,9 @@ final class RAGService: RAGServicing, @unchecked Sendable {
                 debugLog("response \(httpResponse.statusCode) decoded as \(Response.self)")
                 return decoded
             } catch {
+                let bodyText = String(data: data, encoding: .utf8) ?? "<non-utf8>"
                 debugLog("decoding_failed \(error.localizedDescription)")
+                debugLog("decoding_body \(bodyText)")
                 throw RAGServiceError.decodingFailed
             }
         } catch let error as RAGServiceError {
