@@ -61,7 +61,8 @@ struct ChatDetailView: View {
                             artifacts: agent.taskArtifacts,
                             rawJSON: agent.lastRawJSONResponse,
                             scheduleResponse: agent.lastScheduleResponse,
-                            latestTrace: agent.agentRunTraces.last
+                            latestTrace: agent.agentRunTraces.last,
+                            conversationMode: agent.taskContext?.conversationMode ?? .simpleChat
                         )
                     }
                 }
@@ -322,25 +323,33 @@ struct ChatDetailView: View {
     @ViewBuilder
     private func taskPanel(_ task: TaskContext) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Task: \(task.stage.rawValue.capitalized)")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("Step \(stageProgressText(for: task.stage))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                if task.isPaused {
-                    Text("Paused")
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.2))
-                        .clipShape(Capsule())
+            if task.conversationMode == .structuredTask {
+                HStack {
+                    Text("Task: \(task.stage.rawValue.capitalized)")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("Step \(stageProgressText(for: task.stage))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if task.isPaused {
+                        Text("Paused")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.2))
+                            .clipShape(Capsule())
+                    }
                 }
+                Text(task.expectedAction.isEmpty ? "No expected action." : task.expectedAction)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Simple Chat")
+                    .font(.subheadline.weight(.semibold))
+                Text("Plain text conversation mode. Task workflow is disabled for this profile.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            Text(task.expectedAction.isEmpty ? "No expected action." : task.expectedAction)
-                .font(.caption)
-                .foregroundStyle(.secondary)
 
             HStack(spacing: 8) {
                 Text("Profile: \(task.effectiveProfile.title) (\(task.profileSelectionMode == .manual ? "Manual" : "Auto"))")
@@ -358,21 +367,23 @@ struct ChatDetailView: View {
                 .labelsHidden()
             }
 
-            HStack(spacing: 8) {
-                if task.isPaused {
-                    Button("Resume") { resumeTask() }
-                        .buttonStyle(.borderedProminent)
-                } else {
-                    Button("Pause") { pauseTask() }
-                        .buttonStyle(.bordered)
-                }
-                if task.stage == .planning && task.isPlanComplete {
-                    Button("Approve Plan") { approvePlan() }
-                        .buttonStyle(.borderedProminent)
-                }
-                if task.stage == .validation && task.validationDecision?.lowercased() == "pass" {
-                    Button("Finish") { finishTask() }
-                        .buttonStyle(.borderedProminent)
+            if task.conversationMode == .structuredTask {
+                HStack(spacing: 8) {
+                    if task.isPaused {
+                        Button("Resume") { resumeTask() }
+                            .buttonStyle(.borderedProminent)
+                    } else {
+                        Button("Pause") { pauseTask() }
+                            .buttonStyle(.bordered)
+                    }
+                    if task.stage == .planning && task.isPlanComplete {
+                        Button("Approve Plan") { approvePlan() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if task.stage == .validation && task.validationDecision?.lowercased() == "pass" {
+                        Button("Finish") { finishTask() }
+                            .buttonStyle(.borderedProminent)
+                    }
                 }
             }
             if let violations = agent?.invariantViolations, !violations.isEmpty {
@@ -392,10 +403,11 @@ struct ChatDetailView: View {
         artifacts: [TaskArtifact],
         rawJSON: String?,
         scheduleResponse: ScheduleLLMResponse?,
-        latestTrace: AgentRunTrace?
+        latestTrace: AgentRunTrace?,
+        conversationMode: ConversationMode
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let scheduleResponse {
+            if conversationMode == .structuredTask, let scheduleResponse {
                 scheduleDebugCard(scheduleResponse)
             }
 
@@ -403,42 +415,48 @@ struct ChatDetailView: View {
                 latestTraceCard(latestTrace)
             }
 
-            Picker("Response", selection: $responseMode) {
-                ForEach(ResponseContentMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
+            if conversationMode == .structuredTask {
+                Picker("Response", selection: $responseMode) {
+                    ForEach(ResponseContentMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
+                .pickerStyle(.segmented)
 
-            switch responseMode {
-            case .artifact:
-                if artifacts.isEmpty {
-                    Text("No artifacts yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(artifacts) { artifact in
-                        artifactCard(artifact)
+                switch responseMode {
+                case .artifact:
+                    if artifacts.isEmpty {
+                        Text("No artifacts yet.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(artifacts) { artifact in
+                            artifactCard(artifact)
+                        }
                     }
-                }
-            case .json:
-                VStack(alignment: .leading, spacing: 8) {
-                    Button(isRawJSONExpanded ? "Hide Raw JSON" : "Show Raw JSON") {
-                        isRawJSONExpanded.toggle()
-                    }
-                    .buttonStyle(.bordered)
+                case .json:
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button(isRawJSONExpanded ? "Hide Raw JSON" : "Show Raw JSON") {
+                            isRawJSONExpanded.toggle()
+                        }
+                        .buttonStyle(.bordered)
 
-                    if isRawJSONExpanded {
-                        Text(rawJSON ?? "No raw JSON available.")
-                            .font(.system(.footnote, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(8)
-                            .background(Color(.secondarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        if isRawJSONExpanded {
+                            Text(rawJSON ?? "No raw JSON available.")
+                                .font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(8)
+                                .background(Color(.secondarySystemBackground))
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
                     }
                 }
+            } else {
+                Text("Structured artifacts and raw JSON are disabled for Simple profile.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -677,15 +695,22 @@ struct ChatDetailView: View {
         let pending = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let pendingMessage = pending.isEmpty ? nil : Message(chatId: chatId, role: .user, content: pending)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
-        let stagePrompt = agent.taskContext.flatMap { task in
-            task.effectiveProfile == .schedule ? nil : StagePromptFactory.prompt(
+        let conversationMode = agent.taskContext?.conversationMode ?? .simpleChat
+        let stagePrompt: String? = agent.taskContext.flatMap { task in
+            guard task.conversationMode == .structuredTask, task.effectiveProfile != .schedule else {
+                return nil
+            }
+            return StagePromptFactory.prompt(
                 for: task.stage,
                 effectiveProfile: task.effectiveProfile,
                 profileSource: task.profileSelectionMode
             )
         }
-        let profileInstruction = agent.taskContext.map {
-            TaskProfileInstructionProvider.instruction(for: $0.effectiveProfile)
+        let profileInstruction: String? = agent.taskContext.flatMap { task in
+            guard task.conversationMode == .structuredTask else {
+                return nil
+            }
+            return TaskProfileInstructionProvider.instruction(for: task.effectiveProfile)
         }
         let baseInstructions = [AppSettings.instructionPreset().instructionsString, profileInstruction, stagePrompt]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -698,6 +723,7 @@ struct ChatDetailView: View {
             baseInstructions: baseInstructions.isEmpty ? nil : baseInstructions,
             knowledgeBaseContext: pendingMessage == nil ? agent.lastRAGContext : nil,
             taskContext: agent.taskContext,
+            includeTaskState: conversationMode == .structuredTask,
             planArtifact: agent.planArtifact,
             executionArtifact: agent.executionArtifact,
             validationArtifact: agent.validationArtifact,

@@ -41,6 +41,13 @@ final class TaskStateMachineTests: XCTestCase {
         XCTAssertEqual(context.effectiveProfile, .research)
     }
 
+    func testConversationModeUsesSimpleOnlyForSimpleProfile() {
+        XCTAssertEqual(TaskProfile.simple.conversationMode, .simpleChat)
+        XCTAssertEqual(TaskProfile.development.conversationMode, .structuredTask)
+        XCTAssertEqual(TaskProfile.research.conversationMode, .structuredTask)
+        XCTAssertEqual(TaskProfile.schedule.conversationMode, .structuredTask)
+    }
+
     func testPauseResumeKeepsStage() {
         var task = TaskContext(stage: .execution)
         TaskStateMachine.pause(&task, paused: true)
@@ -219,6 +226,26 @@ final class TaskStateMachineTests: XCTestCase {
         XCTAssertNil(parsed.controlJSON)
     }
 
+    func testPromptAssemblerCanSkipTaskStateForSimpleChat() {
+        let assembler = PromptAssembler(
+            projectStore: TestProjectStore(),
+            userMemoryStore: TestUserMemoryStore()
+        )
+        let chat = Chat(taskContext: TaskContext(profile: .simple, profileSelectionMode: .manual, profileManuallySelected: .simple))
+
+        let assembled = assembler.assemble(
+            chat: chat,
+            sessionMessages: [Message(role: .user, content: "Hi")],
+            currentUserMessage: nil,
+            baseInstructions: "Base",
+            taskContext: chat.taskContext,
+            includeTaskState: false
+        )
+
+        XCTAssertFalse(assembled.sections.contains { $0.id == "task_state" })
+        XCTAssertFalse(assembled.messages.contains { $0.role == .system && $0.content.contains("[TASK_STATE]") })
+    }
+
     func testScheduleResponseDecodesCreateSchedule() {
         let raw = """
         {
@@ -325,5 +352,18 @@ final class TaskStateMachineTests: XCTestCase {
         XCTAssertEqual(restored.taskContext?.profileManuallySelected, .research)
         XCTAssertEqual(restored.taskContext?.effectiveProfile, .research)
     }
+}
+
+private struct TestProjectStore: ProjectStoreProtocol {
+    func createProject(name: String) throws -> Project { Project(name: name) }
+    func loadProjects() throws -> [Project] { [] }
+    func loadProject(id: UUID) throws -> Project { throw OpenAIClientError.requestFailed }
+    func saveProject(_ project: Project) throws {}
+    func deleteProject(id: UUID) throws {}
+}
+
+private struct TestUserMemoryStore: UserMemoryStoreProtocol {
+    func load() throws -> UserLongTermMemory { UserLongTermMemory() }
+    func save(_ memory: UserLongTermMemory) throws {}
 }
 #endif

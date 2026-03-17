@@ -11,6 +11,7 @@ struct PromptAssembler {
         baseInstructions: String?,
         knowledgeBaseContext: String? = nil,
         taskContext: TaskContext? = nil,
+        includeTaskState: Bool = true,
         planArtifact: PlanArtifact? = nil,
         executionArtifact: ExecutionArtifact? = nil,
         validationArtifact: ValidationArtifact? = nil,
@@ -43,12 +44,13 @@ struct PromptAssembler {
             messages.append(Message(role: .system, content: "WORKING MEMORY:\n\(wmText)"))
         }
 
-        if let taskSection = renderTaskState(
-            taskContext: taskContext,
-            planArtifact: planArtifact,
-            executionArtifact: executionArtifact,
-            validationArtifact: validationArtifact
-        ) {
+        if includeTaskState,
+           let taskSection = renderTaskState(
+                taskContext: taskContext,
+                planArtifact: planArtifact,
+                executionArtifact: executionArtifact,
+                validationArtifact: validationArtifact
+           ) {
             sections.append(makeSection(id: "task_state", title: "TASK_STATE", content: taskSection))
             messages.append(Message(role: .system, content: "[TASK_STATE]\n\(taskSection)"))
         }

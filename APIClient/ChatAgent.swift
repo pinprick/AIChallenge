@@ -110,6 +110,7 @@ final class ChatAgent {
         }
         await updateProfileForCurrentInput(trimmed)
         let effectiveProfile = chat.taskContext?.effectiveProfile
+        let conversationMode = chat.taskContext?.conversationMode ?? .simpleChat
         let options = buildOptionsFromSettings(for: effectiveProfile)
 
         let userMessage = Message(chatId: chat.id, role: .user, content: trimmed)
@@ -133,16 +134,8 @@ final class ChatAgent {
             options: options
         )
         let resolvedInvariants = loadResolvedInvariants(for: workingChat)
-        let stagePrompt = workingChat.taskContext.flatMap { task in
-            task.effectiveProfile == .schedule ? nil : StagePromptFactory.prompt(
-                for: task.stage,
-                effectiveProfile: task.effectiveProfile,
-                profileSource: task.profileSelectionMode
-            )
-        }
-        let profileInstruction = workingChat.taskContext.map {
-            TaskProfileInstructionProvider.instruction(for: $0.effectiveProfile)
-        }
+        let stagePrompt = stagePrompt(for: workingChat.taskContext)
+        let profileInstruction = profileInstruction(for: workingChat.taskContext)
 
         let fullBuilt = strategy.buildContext(conversation: workingChat, windowSize: windowSize)
         let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
@@ -157,6 +150,7 @@ final class ChatAgent {
             baseInstructions: fullBase,
             knowledgeBaseContext: knowledgeBaseContext,
             taskContext: workingChat.taskContext,
+            includeTaskState: conversationMode == .structuredTask,
             planArtifact: workingChat.planArtifact,
             executionArtifact: workingChat.executionArtifact,
             validationArtifact: workingChat.validationArtifact,
@@ -175,6 +169,7 @@ final class ChatAgent {
             currentUserMessage: nil,
             baseInstructions: historyBase,
             taskContext: chat.taskContext,
+            includeTaskState: conversationMode == .structuredTask,
             planArtifact: chat.planArtifact,
             executionArtifact: chat.executionArtifact,
             validationArtifact: chat.validationArtifact,
@@ -227,6 +222,7 @@ final class ChatAgent {
         if verboseEnabled {
             let modes = resolvedMemoryModes(for: workingChat)
             verboseLog("🧠 Context strategy=\(strategyKind.rawValue) N=\(windowSize) wm_mode=\(modes.wm.title) lt_mode=\(modes.lt.title) branch_id=\(fullBuilt.debug.branchId?.uuidString ?? "-") checkpoints=\(fullBuilt.debug.checkpointCount) facts_count=\(fullBuilt.debug.factsCount) sent_messages=\(requestMessagesForSend.count)")
+            verboseLog("🧠 selected_profile=\(effectiveProfile?.rawValue ?? "-") conversation_mode=\(conversationMode.rawValue) request_format=\(conversationMode.requestFormat)")
             verboseLog("🧠 Task stage=\(workingChat.taskContext?.stage.rawValue ?? "-") paused=\(workingChat.taskContext?.isPaused ?? false) invariants=\(resolvedInvariants.count)")
             verboseLog("🧠 invariant_enforcement_mode=\(invariantEnforcementMode.rawValue)")
             verboseLog("🧠 rag_enabled=\(workingChat.isRAGEnabled) rag_context_chars=\(knowledgeBaseContext?.count ?? 0)")
@@ -270,13 +266,27 @@ final class ChatAgent {
         let start = DispatchTime.now().uptimeNanoseconds
 
         do {
-            var executionOutcome = try await executeModelLoop(
-                messages: requestMessagesForSend,
-                apiKey: apiKey,
-                modelName: modelName,
-                options: options,
-                userText: trimmed
-            )
+            var executionOutcome: ToolLoopOutcome
+            if conversationMode == .simpleChat {
+                let plainResponse = try await client.sendConversation(
+                    messages: requestMessagesForSend,
+                    apiKey: apiKey,
+                    model: modelName,
+                    options: options
+                )
+                executionOutcome = ToolLoopOutcome(
+                    response: plainResponse,
+                    trace: makePlainChatTrace(userText: trimmed, responseText: plainResponse.text)
+                )
+            } else {
+                executionOutcome = try await executeModelLoop(
+                    messages: requestMessagesForSend,
+                    apiKey: apiKey,
+                    modelName: modelName,
+                    options: options,
+                    userText: trimmed
+                )
+            }
             var response = executionOutcome.response
             verboseLog("🧠 raw_llm_response=\n\(response.text)")
             let invariantsEngine = InvariantsEngine()
@@ -328,14 +338,23 @@ final class ChatAgent {
             }
 
             chat.invariantViolations = usedMCPTools ? violations : []
-            let parsedResponse = LLMResponseParser.parse(
-                response.text,
-                expectedProfile: chat.taskContext?.effectiveProfile
-            )
-            if let rawJSON = parsedResponse.rawJSON {
+            let activeMode = chat.taskContext?.conversationMode ?? .simpleChat
+            let parsedResponse: ParsedLLMResponse? = activeMode == .structuredTask
+                ? LLMResponseParser.parse(
+                    response.text,
+                    expectedProfile: chat.taskContext?.effectiveProfile
+                )
+                : nil
+            verboseLog("🧠 response_parsing_path=\(activeMode == .simpleChat ? "plain_text" : "structured_json")")
+            if let rawJSON = parsedResponse?.rawJSON {
                 chat.lastRawJSONResponse = rawJSON
+            } else if activeMode == .simpleChat {
+                chat.lastRawJSONResponse = nil
             }
             let assistantVisibleText: String = {
+                guard let parsedResponse else {
+                    return response.text
+                }
                 if let scheduleResponse = parsedResponse.scheduleResponse {
                     return scheduleResponse.assistantMessage
                 }
@@ -345,25 +364,27 @@ final class ChatAgent {
                 return response.text
             }()
             let turnID = UUID()
-            chat.lastScheduleResponse = parsedResponse.scheduleResponse
+            chat.lastScheduleResponse = parsedResponse?.scheduleResponse
             executionOutcome.trace.finalAnswer = assistantVisibleText
             executionOutcome.trace.status = .success
             executionOutcome.trace.totalDurationMs = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             chat.agentRunTraces.append(executionOutcome.trace)
 
             if var task = chat.taskContext {
-                if task.effectiveProfile == .schedule, let scheduleResponse = parsedResponse.scheduleResponse {
+                if task.conversationMode == .simpleChat {
+                    task.lastUpdated = Date()
+                } else if task.effectiveProfile == .schedule, let scheduleResponse = parsedResponse?.scheduleResponse {
                     task.expectedAction = scheduleResponse.intent == .createSchedule
                         ? "Schedule action prepared. MCP execution is not implemented yet."
                         : scheduleResponse.assistantMessage
                     task.lastUpdated = Date()
-                } else if task.profileSelectionMode == .auto, let profile = parsedResponse.envelope?.profile {
+                } else if task.profileSelectionMode == .auto, let profile = parsedResponse?.envelope?.profile {
                     task.profileAutoDetected = profile
                     task.profile = task.effectiveProfile
                 }
-                if task.effectiveProfile != .schedule {
+                if task.conversationMode == .structuredTask, task.effectiveProfile != .schedule {
                     let mappedArtifacts = mapArtifacts(
-                        parsedResponse.envelope?.artifacts ?? [],
+                        parsedResponse?.envelope?.artifacts ?? [],
                         stage: task.stage,
                         turnID: turnID
                     )
@@ -374,7 +395,7 @@ final class ChatAgent {
                     var validationArtifact = chat.validationArtifact
 
                     let applyResult = TaskStateMachine.applyModelOutput(
-                        responseText: parsedResponse.controlJSON ?? response.text,
+                        responseText: parsedResponse?.controlJSON ?? response.text,
                         task: &task,
                         planArtifact: &planArtifact,
                         executionArtifact: &executionArtifact,
@@ -428,7 +449,7 @@ final class ChatAgent {
             chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
 
             var scheduledTaskBindingsChanged = false
-            if let scheduleResponse = parsedResponse.scheduleResponse {
+            if let scheduleResponse = parsedResponse?.scheduleResponse {
                 let bindingsBefore = chat.scheduledTaskBindings
                 let followUpMessages = await executeScheduleActionIfNeeded(
                     scheduleResponse: scheduleResponse
@@ -824,6 +845,7 @@ final class ChatAgent {
                 task.profileAutoDetected = .simple
             }
             task.profile = task.effectiveProfile
+            synchronizeTaskContextForConversationMode(&task)
             task.lastUpdated = Date()
             chat.taskContext = task
         }
@@ -868,6 +890,7 @@ final class ChatAgent {
         let hint = chat.messages.last(where: { $0.role == .user })?.content ?? task.taskTitle
         task.profileAutoDetected = TaskProfileDetector.detectProfileSync(for: hint)
         task.profile = task.effectiveProfile
+        synchronizeTaskContextForConversationMode(&task)
         task.lastUpdated = Date()
         chat.taskContext = task
         chat.updatedAt = Date()
@@ -880,6 +903,7 @@ final class ChatAgent {
         task.profileSelectionMode = .manual
         task.profileManuallySelected = profile
         task.profile = task.effectiveProfile
+        synchronizeTaskContextForConversationMode(&task)
         task.lastUpdated = Date()
         chat.taskContext = task
         chat.updatedAt = Date()
@@ -1024,7 +1048,7 @@ final class ChatAgent {
             plan: [],
             done: [],
             current: "",
-            expectedAction: "Prepare a plan.",
+            expectedAction: "",
             isPaused: false
         )
     }
@@ -1039,8 +1063,46 @@ final class ChatAgent {
         case .manual:
             task.profile = task.effectiveProfile
         }
+        synchronizeTaskContextForConversationMode(&task)
         task.lastUpdated = Date()
         chat.taskContext = task
+    }
+
+    private func synchronizeTaskContextForConversationMode(_ task: inout TaskContext) {
+        switch task.conversationMode {
+        case .simpleChat:
+            task.expectedAction = ""
+            task.isPlanComplete = false
+            task.isReadyForValidation = false
+            task.validationDecision = nil
+            task.isPaused = false
+            task.pausedAt = nil
+        case .structuredTask:
+            if task.stage == .planning && task.expectedAction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                task.expectedAction = "Prepare a plan."
+            }
+        }
+    }
+
+    private func profileInstruction(for taskContext: TaskContext?) -> String? {
+        guard let taskContext, taskContext.conversationMode == .structuredTask else {
+            return nil
+        }
+        return TaskProfileInstructionProvider.instruction(for: taskContext.effectiveProfile)
+    }
+
+    private func stagePrompt(for taskContext: TaskContext?) -> String? {
+        guard let taskContext, taskContext.conversationMode == .structuredTask else {
+            return nil
+        }
+        guard taskContext.effectiveProfile != .schedule else {
+            return nil
+        }
+        return StagePromptFactory.prompt(
+            for: taskContext.stage,
+            effectiveProfile: taskContext.effectiveProfile,
+            profileSource: taskContext.profileSelectionMode
+        )
     }
 
     private func executeScheduleActionIfNeeded(
@@ -1077,6 +1139,20 @@ final class ChatAgent {
             }
             return [Message(chatId: chat.id, role: .system, content: text)]
         }
+    }
+
+    private func makePlainChatTrace(userText: String, responseText: String) -> AgentRunTrace {
+        var trace = AgentRunTrace(userText: userText)
+        trace.steps.append(
+            AgentExecutionTraceStep(
+                stepIndex: 1,
+                actionType: .finalAnswer,
+                resultSummary: responseText.condensedSummary(limit: 200),
+                durationMs: 0,
+                status: .success
+            )
+        )
+        return trace
     }
 
     private func executeModelLoop(

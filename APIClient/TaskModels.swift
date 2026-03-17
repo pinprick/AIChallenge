@@ -25,6 +25,31 @@ enum TaskProfile: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum ConversationMode: String, Codable {
+    case simpleChat
+    case structuredTask
+
+    var requestFormat: String {
+        switch self {
+        case .simpleChat:
+            return "plain_text"
+        case .structuredTask:
+            return "structured_json"
+        }
+    }
+}
+
+extension TaskProfile {
+    var conversationMode: ConversationMode {
+        switch self {
+        case .simple:
+            return .simpleChat
+        case .development, .research, .schedule:
+            return .structuredTask
+        }
+    }
+}
+
 enum TaskProfileSelectionMode: String, Codable, CaseIterable, Identifiable {
     case auto
     case manual
@@ -104,6 +129,10 @@ struct TaskContext: Codable, Identifiable {
         case .manual:
             return profileManuallySelected ?? profile
         }
+    }
+
+    var conversationMode: ConversationMode {
+        effectiveProfile.conversationMode
     }
 
     private enum CodingKeys: String, CodingKey {
