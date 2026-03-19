@@ -36,7 +36,7 @@ struct ChatDetailView: View {
     @State private var ltSaveText: String?
     @State private var isShowingSavedAlert: Bool = false
     @State private var savedMessage: String = ""
-    @State private var promptInspectorPayload: (assembled: AssembledPrompt, wm: WorkingMemoryMode, lt: LongTermMemoryMode)?
+    @State private var promptInspectorPayload: (assembled: AssembledPrompt, wm: WorkingMemoryMode, lt: LongTermMemoryMode, rag: ChatRAGDebugSnapshot?)?
     @State private var responseMode: ResponseContentMode = .artifact
     @State private var expandedArtifactIDs: Set<String> = []
     @State private var isRawJSONExpanded: Bool = false
@@ -147,7 +147,8 @@ struct ChatDetailView: View {
                         PromptAssemblyInspectorView(
                             assembled: payload.assembled,
                             wmMode: payload.wm,
-                            ltMode: payload.lt
+                            ltMode: payload.lt,
+                            ragDebugSnapshot: payload.rag
                         )
                     } label: {
                         Text("Inspector")
@@ -731,14 +732,14 @@ struct ChatDetailView: View {
             invariantEnforcementMode: AppSettings.invariantEnforcementMode()
         )
         let modes = resolvedModes(for: agent.chat)
-        promptInspectorPayload = (assembled, modes.wm, modes.lt)
+        promptInspectorPayload = (assembled, modes.wm, modes.lt, agent.lastRAGDebugSnapshot)
     }
 
     private var ragEnabledBadge: some View {
         HStack(spacing: 8) {
             Image(systemName: "books.vertical.fill")
                 .foregroundStyle(.blue)
-            Text("RAG enabled for this chat")
+            Text(ragStatusText)
                 .font(.caption.weight(.semibold))
             Spacer()
         }
@@ -746,6 +747,13 @@ struct ChatDetailView: View {
         .padding(.vertical, 8)
         .background(Color.blue.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var ragStatusText: String {
+        guard let agent else { return "RAG enabled for this chat" }
+        let rewrite = "Rewrite \(agent.ragSettings.rewriteMode.title)"
+        let filter = agent.ragSettings.useRelevanceFilter ? "Filter on" : "Filter off"
+        return "RAG enabled • \(rewrite) • \(filter)"
     }
 
     private func pauseTask() {

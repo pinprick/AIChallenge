@@ -1,5 +1,142 @@
 import Foundation
 
+enum ChatRAGRewriteMode: String, Codable, CaseIterable, Identifiable {
+    case off
+    case server
+    case clientLLM = "client_llm"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off:
+            return "Off"
+        case .server:
+            return "Server"
+        case .clientLLM:
+            return "Client LLM"
+        }
+    }
+}
+
+enum ChatRAGRewriteSource: String, Codable, CaseIterable, Identifiable {
+    case none
+    case server
+    case clientLLM = "client_llm"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none:
+            return "None"
+        case .server:
+            return "Server"
+        case .clientLLM:
+            return "Client LLM"
+        }
+    }
+}
+
+struct ChatRAGSettings: Codable {
+    var rewriteMode: ChatRAGRewriteMode
+    var useRelevanceFilter: Bool
+
+    init(
+        rewriteMode: ChatRAGRewriteMode = .off,
+        useRelevanceFilter: Bool = false
+    ) {
+        self.rewriteMode = rewriteMode
+        self.useRelevanceFilter = useRelevanceFilter
+    }
+
+    var useQueryRewrite: Bool {
+        rewriteMode != .off
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rewriteMode
+        case useQueryRewrite
+        case useRelevanceFilter
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let rewriteMode = try container.decodeIfPresent(ChatRAGRewriteMode.self, forKey: .rewriteMode) {
+            self.rewriteMode = rewriteMode
+        } else {
+            let legacyUseQueryRewrite = try container.decodeIfPresent(Bool.self, forKey: .useQueryRewrite) ?? false
+            self.rewriteMode = legacyUseQueryRewrite ? .server : .off
+        }
+        self.useRelevanceFilter = try container.decodeIfPresent(Bool.self, forKey: .useRelevanceFilter) ?? false
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(rewriteMode, forKey: .rewriteMode)
+        try container.encode(useRelevanceFilter, forKey: .useRelevanceFilter)
+    }
+}
+
+struct ChatRAGDebugSnapshot: Codable {
+    var originalQuery: String?
+    var retrievalQuery: String?
+    var rewriteMode: ChatRAGRewriteMode
+    var rewrittenQuery: String?
+    var rewriteSource: ChatRAGRewriteSource
+    var rewriteFailed: Bool
+    var rewriteErrorDescription: String?
+    var retrieval: RetrievalDebugInfo?
+    var resultCount: Int
+
+    init(
+        originalQuery: String? = nil,
+        retrievalQuery: String? = nil,
+        rewriteMode: ChatRAGRewriteMode = .off,
+        rewrittenQuery: String? = nil,
+        rewriteSource: ChatRAGRewriteSource = .none,
+        rewriteFailed: Bool = false,
+        rewriteErrorDescription: String? = nil,
+        retrieval: RetrievalDebugInfo? = nil,
+        resultCount: Int = 0
+    ) {
+        self.originalQuery = originalQuery
+        self.retrievalQuery = retrievalQuery
+        self.rewriteMode = rewriteMode
+        self.rewrittenQuery = rewrittenQuery
+        self.rewriteSource = rewriteSource
+        self.rewriteFailed = rewriteFailed
+        self.rewriteErrorDescription = rewriteErrorDescription
+        self.retrieval = retrieval
+        self.resultCount = resultCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case originalQuery
+        case retrievalQuery
+        case rewriteMode
+        case rewrittenQuery
+        case rewriteSource
+        case rewriteFailed
+        case rewriteErrorDescription
+        case retrieval
+        case resultCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        originalQuery = try container.decodeIfPresent(String.self, forKey: .originalQuery)
+        retrievalQuery = try container.decodeIfPresent(String.self, forKey: .retrievalQuery)
+        rewriteMode = try container.decodeIfPresent(ChatRAGRewriteMode.self, forKey: .rewriteMode) ?? .off
+        rewrittenQuery = try container.decodeIfPresent(String.self, forKey: .rewrittenQuery)
+        rewriteSource = try container.decodeIfPresent(ChatRAGRewriteSource.self, forKey: .rewriteSource) ?? .none
+        rewriteFailed = try container.decodeIfPresent(Bool.self, forKey: .rewriteFailed) ?? false
+        rewriteErrorDescription = try container.decodeIfPresent(String.self, forKey: .rewriteErrorDescription)
+        retrieval = try container.decodeIfPresent(RetrievalDebugInfo.self, forKey: .retrieval)
+        resultCount = try container.decodeIfPresent(Int.self, forKey: .resultCount) ?? 0
+    }
+}
+
 struct Chat: Codable, Identifiable {
     let id: UUID
     var title: String
@@ -27,7 +164,9 @@ struct Chat: Codable, Identifiable {
     var branchState: BranchConversationState?
     var systemInstructions: String
     var isRAGEnabled: Bool
+    var ragSettings: ChatRAGSettings
     var lastRAGContext: String?
+    var lastRAGDebugSnapshot: ChatRAGDebugSnapshot?
     let createdAt: Date
     var updatedAt: Date
 
@@ -58,7 +197,9 @@ struct Chat: Codable, Identifiable {
         branchState: BranchConversationState? = nil,
         systemInstructions: String = "",
         isRAGEnabled: Bool = false,
+        ragSettings: ChatRAGSettings = ChatRAGSettings(),
         lastRAGContext: String? = nil,
+        lastRAGDebugSnapshot: ChatRAGDebugSnapshot? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -88,7 +229,9 @@ struct Chat: Codable, Identifiable {
         self.branchState = branchState
         self.systemInstructions = systemInstructions
         self.isRAGEnabled = isRAGEnabled
+        self.ragSettings = ragSettings
         self.lastRAGContext = lastRAGContext
+        self.lastRAGDebugSnapshot = lastRAGDebugSnapshot
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -120,7 +263,9 @@ struct Chat: Codable, Identifiable {
         case branchState
         case systemInstructions
         case isRAGEnabled
+        case ragSettings
         case lastRAGContext
+        case lastRAGDebugSnapshot
         case createdAt
         case updatedAt
     }
@@ -154,7 +299,9 @@ struct Chat: Codable, Identifiable {
         branchState = try container.decodeIfPresent(BranchConversationState.self, forKey: .branchState)
         systemInstructions = try container.decode(String.self, forKey: .systemInstructions)
         isRAGEnabled = try container.decodeIfPresent(Bool.self, forKey: .isRAGEnabled) ?? false
+        ragSettings = try container.decodeIfPresent(ChatRAGSettings.self, forKey: .ragSettings) ?? ChatRAGSettings()
         lastRAGContext = try container.decodeIfPresent(String.self, forKey: .lastRAGContext)
+        lastRAGDebugSnapshot = try container.decodeIfPresent(ChatRAGDebugSnapshot.self, forKey: .lastRAGDebugSnapshot)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }

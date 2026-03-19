@@ -28,6 +28,7 @@ final class ChatAgent {
     private let scheduleExecutor: any ScheduleActionExecuting
     private let mcpOrchestrator: any MCPOrchestrating
     private let ragService: any RAGServicing
+    private let ragQueryRewriteService: RAGQueryRewriteService
 
     var id: UUID { chat.id }
     var title: String { chat.title }
@@ -51,7 +52,9 @@ final class ChatAgent {
     var currentBranchId: UUID? { chat.branchState?.currentBranchId }
     var branches: [BranchState] { chat.branchSummaries() }
     var isRAGEnabled: Bool { chat.isRAGEnabled }
+    var ragSettings: ChatRAGSettings { chat.ragSettings }
     var lastRAGContext: String? { chat.lastRAGContext }
+    var lastRAGDebugSnapshot: ChatRAGDebugSnapshot? { chat.lastRAGDebugSnapshot }
 
     init(
         chat: Chat,
@@ -64,7 +67,8 @@ final class ChatAgent {
         profileDetector: any TaskProfileDetecting = TaskProfileDetector(),
         scheduleExecutor: any ScheduleActionExecuting = ScheduleActionExecutor(),
         mcpOrchestrator: any MCPOrchestrating = MCPOrchestrator.shared,
-        ragService: any RAGServicing = RAGService()
+        ragService: any RAGServicing = RAGService(),
+        ragQueryRewriteService: RAGQueryRewriteService = RAGQueryRewriteService()
     ) {
         self.chat = chat
         self.store = store
@@ -79,6 +83,7 @@ final class ChatAgent {
         self.scheduleExecutor = scheduleExecutor
         self.mcpOrchestrator = mcpOrchestrator
         self.ragService = ragService
+        self.ragQueryRewriteService = ragQueryRewriteService
     }
 
     func send(
@@ -118,13 +123,15 @@ final class ChatAgent {
 
         var workingChat = chat
         workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
-        let knowledgeBaseContext = await retrieveKnowledgeBaseContext(for: trimmed)
-        workingChat.lastRAGContext = knowledgeBaseContext
-
         let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !apiKey.isEmpty else {
             throw OpenAIClientError.missingAPIKey
         }
+
+        let ragPayload = await retrieveKnowledgeBaseContext(for: trimmed, apiKey: apiKey, modelName: modelName)
+        let knowledgeBaseContext = ragPayload.context
+        workingChat.lastRAGContext = ragPayload.context
+        workingChat.lastRAGDebugSnapshot = ragPayload.debugSnapshot
 
         await strategy.onUserMessage(
             message: userMessage,
@@ -205,7 +212,7 @@ final class ChatAgent {
         let systemTokens = await preflightSystemTokens(
             using: preflightCounter,
             modelName: modelName,
-            systemMessages: requestMessagesForSend.filter { $0.role == .system },
+            systemMessages: requestMessagesForSend.filter { $0.role == Role.system },
             instructions: options.instructions,
             userTokens: userMessageTokens,
             historyTokens: historyTokens,
@@ -316,7 +323,7 @@ final class ChatAgent {
                     )
                     verboseLog("🧠 retry_raw_llm_response=\n\(retried.text)")
                     let retryViolations = invariantsEngine.violations(for: retried.text, invariants: resolvedInvariants)
-                    verboseLog("🧠 retry_invariant_violations=\(retryViolations.isEmpty ? "none" : retryViolations.map(\.description).joined(separator: " | "))")
+                    verboseLog("🧠 retry_invariant_violations=\(retryViolations.isEmpty ? "none" : retryViolations.map { $0.description }.joined(separator: " | "))")
                     if retryViolations.isEmpty {
                         response = retried
                         violations = []
@@ -325,7 +332,7 @@ final class ChatAgent {
                         chat.invariantViolations = retryViolations
                         chat.updatedAt = Date()
                         try? store.save(chat: chat)
-                        throw OpenAIClientError.apiError("Invariant violations after retry: \(retryViolations.map(\.description).joined(separator: "; "))")
+                        throw OpenAIClientError.apiError("Invariant violations after retry: \(retryViolations.map { $0.description }.joined(separator: "; "))")
                     }
                 } catch {
                     chat.invariantViolations = violations
@@ -1610,31 +1617,206 @@ final class ChatAgent {
 //        print("⚠️ Agent warning: \(text)")
     }
 
-    private func retrieveKnowledgeBaseContext(for query: String) async -> String? {
-        guard chat.isRAGEnabled else { return nil }
+    private struct RAGRewriteResolution {
+        let rewriteMode: ChatRAGRewriteMode
+        let rewriteSource: ChatRAGRewriteSource
+        let retrievalQuery: String
+        let rewrittenQuery: String?
+        let serverRewriteEnabled: Bool
+        let rewriteFailed: Bool
+        let rewriteErrorDescription: String?
+    }
+
+    private func retrieveKnowledgeBaseContext(
+        for query: String,
+        apiKey: String,
+        modelName: String
+    ) async -> (context: String?, debugSnapshot: ChatRAGDebugSnapshot?) {
+        guard chat.isRAGEnabled else { return (nil, nil) }
+
+        let rewriteResolution = await resolveRAGRewrite(
+            originalQuery: query,
+            apiKey: apiKey,
+            modelName: modelName
+        )
+        let request = RAGSearchRequest(
+            query: rewriteResolution.retrievalQuery,
+            topK: AppSettings.ragDefaultTopK(),
+            strategy: AppSettings.ragDefaultStrategy(),
+            useQueryRewrite: rewriteResolution.serverRewriteEnabled,
+            useRelevanceFilter: chat.ragSettings.useRelevanceFilter,
+            topKBeforeFilter: AppSettings.ragTopKBeforeFilter(),
+            topKAfterFilter: AppSettings.ragTopKAfterFilter(),
+            similarityThreshold: AppSettings.ragSimilarityThreshold()
+        )
+
+        verboseLog(
+            """
+            🧠 rag_search_start original="\(summarizeForLog(query))" retrieval="\(summarizeForLog(rewriteResolution.retrievalQuery))" \
+            rewrite_mode=\(rewriteResolution.rewriteMode.rawValue) rewrite_source=\(rewriteResolution.rewriteSource.rawValue) \
+            server_rewrite=\(rewriteResolution.serverRewriteEnabled) filter=\(chat.ragSettings.useRelevanceFilter) \
+            topK=\(request.topK) before=\(request.topKBeforeFilter.map(String.init) ?? "nil") after=\(request.topKAfterFilter.map(String.init) ?? "nil") \
+            threshold=\(request.similarityThreshold.map { String(format: "%.2f", $0) } ?? "nil")
+            """
+        )
 
         do {
-            let response = try await ragService.search(
-                request: RAGSearchRequest(
-                    query: query,
-                    topK: AppSettings.ragDefaultTopK(),
-                    strategy: AppSettings.ragDefaultStrategy()
-                )
-            )
+            let response = try await ragService.search(request: request)
 
             let formatted = RAGContextFormatter.format(
                 results: response.results,
                 maxResults: AppSettings.ragDefaultTopK()
             )
+            let snapshot = ChatRAGDebugSnapshot(
+                originalQuery: query,
+                retrievalQuery: effectiveRetrievalQuery(
+                    response: response,
+                    resolution: rewriteResolution,
+                    originalQuery: query
+                ),
+                rewriteMode: rewriteResolution.rewriteMode,
+                rewrittenQuery: effectiveRewrittenQuery(
+                    response: response,
+                    resolution: rewriteResolution
+                ),
+                rewriteSource: effectiveRewriteSource(resolution: rewriteResolution),
+                rewriteFailed: rewriteResolution.rewriteFailed,
+                rewriteErrorDescription: rewriteResolution.rewriteErrorDescription,
+                retrieval: response.retrieval,
+                resultCount: response.results.count
+            )
             if let formatted {
-                verboseLog("🧠 rag_results=\(response.results.count) formatted_chars=\(formatted.count)")
+                let previewTitles = response.results.prefix(3).map { summarizeForLog($0.title.isEmpty ? $0.section : $0.title) }
+                verboseLog(
+                    "🧠 rag_results=\(response.results.count) formatted_chars=\(formatted.count) rewritten=\"\(summarizeForLog(snapshot.rewrittenQuery ?? ""))\" titles=\(previewTitles)"
+                )
             } else {
                 verboseLog("🧠 rag_results=0")
             }
-            return formatted
+            if rewriteResolution.rewriteFailed {
+                verboseLog("🧠 rag_rewrite_fallback error=\(rewriteResolution.rewriteErrorDescription ?? "unknown")")
+            }
+            if let retrieval = response.retrieval {
+                verboseLog(
+                    "🧠 rag_pipeline rewrite=\(retrieval.rewriteEnabled.map(String.init(describing:)) ?? "nil") filter=\(retrieval.filterEnabled.map(String.init(describing:)) ?? "nil") before_count=\(retrieval.retrievedCountBeforeFilter.map(String.init) ?? "nil") after_count=\(retrieval.retrievedCountAfterFilter.map(String.init) ?? "nil")"
+                )
+            }
+            return (formatted, snapshot)
         } catch {
             verboseLog("🧠 rag_search_failed=\(error.localizedDescription)")
+            let snapshot = ChatRAGDebugSnapshot(
+                originalQuery: query,
+                retrievalQuery: rewriteResolution.retrievalQuery,
+                rewriteMode: rewriteResolution.rewriteMode,
+                rewrittenQuery: rewriteResolution.rewrittenQuery,
+                rewriteSource: rewriteResolution.rewriteSource,
+                rewriteFailed: rewriteResolution.rewriteFailed,
+                rewriteErrorDescription: rewriteResolution.rewriteErrorDescription,
+                retrieval: nil,
+                resultCount: 0
+            )
+            return (nil, snapshot)
+        }
+    }
+
+    private func resolveRAGRewrite(
+        originalQuery: String,
+        apiKey: String,
+        modelName: String
+    ) async -> RAGRewriteResolution {
+        switch chat.ragSettings.rewriteMode {
+        case .off:
+            return RAGRewriteResolution(
+                rewriteMode: .off,
+                rewriteSource: .none,
+                retrievalQuery: originalQuery,
+                rewrittenQuery: nil,
+                serverRewriteEnabled: false,
+                rewriteFailed: false,
+                rewriteErrorDescription: nil
+            )
+        case .server:
+            return RAGRewriteResolution(
+                rewriteMode: .server,
+                rewriteSource: .server,
+                retrievalQuery: originalQuery,
+                rewrittenQuery: nil,
+                serverRewriteEnabled: true,
+                rewriteFailed: false,
+                rewriteErrorDescription: nil
+            )
+        case .clientLLM:
+            verboseLog("🧠 rag_rewrite_start mode=client_llm original=\"\(summarizeForLog(originalQuery))\"")
+            do {
+                let rewrittenQuery = try await ragQueryRewriteService.rewrite(
+                    query: originalQuery,
+                    apiKey: apiKey,
+                    model: modelName
+                )
+                verboseLog("🧠 rag_rewrite_success rewritten=\"\(summarizeForLog(rewrittenQuery))\"")
+                return RAGRewriteResolution(
+                    rewriteMode: .clientLLM,
+                    rewriteSource: .clientLLM,
+                    retrievalQuery: rewrittenQuery,
+                    rewrittenQuery: rewrittenQuery,
+                    serverRewriteEnabled: false,
+                    rewriteFailed: false,
+                    rewriteErrorDescription: nil
+                )
+            } catch {
+                verboseLog("🧠 rag_rewrite_failed error=\(error.localizedDescription)")
+                return RAGRewriteResolution(
+                    rewriteMode: .clientLLM,
+                    rewriteSource: .none,
+                    retrievalQuery: originalQuery,
+                    rewrittenQuery: nil,
+                    serverRewriteEnabled: false,
+                    rewriteFailed: true,
+                    rewriteErrorDescription: error.localizedDescription
+                )
+            }
+        }
+    }
+
+    private func effectiveRewrittenQuery(
+        response: RAGSearchResponse,
+        resolution: RAGRewriteResolution
+    ) -> String? {
+        switch resolution.rewriteMode {
+        case .off:
             return nil
+        case .server:
+            return response.rewrittenQuery
+        case .clientLLM:
+            return resolution.rewrittenQuery
+        }
+    }
+
+    private func effectiveRetrievalQuery(
+        response: RAGSearchResponse,
+        resolution: RAGRewriteResolution,
+        originalQuery: String
+    ) -> String {
+        switch resolution.rewriteMode {
+        case .off:
+            return originalQuery
+        case .server:
+            return response.rewrittenQuery ?? originalQuery
+        case .clientLLM:
+            return resolution.retrievalQuery
+        }
+    }
+
+    private func effectiveRewriteSource(
+        resolution: RAGRewriteResolution
+    ) -> ChatRAGRewriteSource {
+        switch resolution.rewriteMode {
+        case .off:
+            return .none
+        case .server:
+            return .server
+        case .clientLLM:
+            return resolution.rewrittenQuery == nil ? .none : .clientLLM
         }
     }
 
@@ -1646,6 +1828,13 @@ final class ChatAgent {
     private func jsonEscapedString(_ value: String) -> String {
         let data = try? JSONEncoder().encode(value)
         return String(data: data ?? Data("null".utf8), encoding: .utf8) ?? "\"\""
+    }
+
+    private func summarizeForLog(_ text: String, limit: Int = 120) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > limit else { return trimmed }
+        let index = trimmed.index(trimmed.startIndex, offsetBy: limit)
+        return String(trimmed[..<index]) + "..."
     }
 
     private static func benchmarkScenario12Messages() -> [String] {

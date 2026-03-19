@@ -27,6 +27,8 @@ struct ChatMemorySettingsView: View {
     @State private var wmMode: OptionalWorkingMode = .projectDefault
     @State private var ltMode: OptionalLongTermMode = .projectDefault
     @State private var isRAGEnabled: Bool = false
+    @State private var rewriteMode: ChatRAGRewriteMode = .off
+    @State private var useRelevanceFilter: Bool = false
     @State private var errorMessage: String?
 
     var body: some View {
@@ -61,14 +63,31 @@ struct ChatMemorySettingsView: View {
                     Text(isRAGEnabled ? "Knowledge base retrieval will be added before LLM requests for this chat." : "Chat requests will be sent without knowledge base retrieval.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+
+                    if isRAGEnabled {
+                        Picker("Query Rewrite", selection: $rewriteMode) {
+                            ForEach(ChatRAGRewriteMode.allCases) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
+                        Toggle("Use Relevance Filter", isOn: $useRelevanceFilter)
+
+                        Text("Advanced retrieval tuning stays in RAG Debug Tools. Chat keeps only the simple switches needed for day-to-day use.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .navigationTitle("Chat Memory")
         .onAppear(perform: load)
-        .onChange(of: wmMode) { _ in saveModes() }
-        .onChange(of: ltMode) { _ in saveModes() }
-        .onChange(of: isRAGEnabled) { _ in saveModes() }
+        .onChange(of: wmMode) { _, _ in saveModes() }
+        .onChange(of: ltMode) { _, _ in saveModes() }
+        .onChange(of: isRAGEnabled) { _, _ in saveModes() }
+        .onChange(of: rewriteMode) { _, _ in saveModes() }
+        .onChange(of: useRelevanceFilter) { _, _ in saveModes() }
         .alert("Error", isPresented: Binding(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } }
@@ -99,6 +118,8 @@ struct ChatMemorySettingsView: View {
                 }
             } ?? .projectDefault
             isRAGEnabled = loaded.isRAGEnabled
+            rewriteMode = loaded.ragSettings.rewriteMode
+            useRelevanceFilter = loaded.ragSettings.useRelevanceFilter
         } catch {
             errorMessage = "Failed to load chat memory settings."
         }
@@ -124,6 +145,10 @@ struct ChatMemorySettingsView: View {
             }
         }()
         chat.isRAGEnabled = isRAGEnabled
+        chat.ragSettings = ChatRAGSettings(
+            rewriteMode: rewriteMode,
+            useRelevanceFilter: useRelevanceFilter
+        )
 
         chat.updatedAt = Date()
         do {

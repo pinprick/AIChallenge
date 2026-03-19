@@ -129,6 +129,9 @@ struct AppSettings {
         static let ragBaseURL = "app_rag_base_url"
         static let ragDefaultTopK = "app_rag_default_top_k"
         static let ragDefaultStrategy = "app_rag_default_strategy"
+        static let ragTopKBeforeFilter = "app_rag_top_k_before_filter"
+        static let ragTopKAfterFilter = "app_rag_top_k_after_filter"
+        static let ragSimilarityThreshold = "app_rag_similarity_threshold"
     }
 
     // MARK: - Output format
@@ -477,6 +480,42 @@ struct AppSettings {
         } else {
             defaults.removeObject(forKey: Keys.ragDefaultStrategy)
         }
+    }
+
+    static func ragTopKBeforeFilter() -> Int {
+        let value = defaults.integer(forKey: Keys.ragTopKBeforeFilter)
+        if defaults.object(forKey: Keys.ragTopKBeforeFilter) == nil {
+            return 10
+        }
+        return max(1, min(100, value))
+    }
+
+    static func setRAGTopKBeforeFilter(_ value: Int) {
+        defaults.set(max(1, min(100, value)), forKey: Keys.ragTopKBeforeFilter)
+    }
+
+    static func ragTopKAfterFilter() -> Int {
+        let value = defaults.integer(forKey: Keys.ragTopKAfterFilter)
+        if defaults.object(forKey: Keys.ragTopKAfterFilter) == nil {
+            return 5
+        }
+        return max(1, min(100, value))
+    }
+
+    static func setRAGTopKAfterFilter(_ value: Int) {
+        defaults.set(max(1, min(100, value)), forKey: Keys.ragTopKAfterFilter)
+    }
+
+    static func ragSimilarityThreshold() -> Double {
+        let value = defaults.double(forKey: Keys.ragSimilarityThreshold)
+        if defaults.object(forKey: Keys.ragSimilarityThreshold) == nil {
+            return 0.65
+        }
+        return value.clamped(to: 0...1)
+    }
+
+    static func setRAGSimilarityThreshold(_ value: Double) {
+        defaults.set(value.clamped(to: 0...1), forKey: Keys.ragSimilarityThreshold)
     }
 }
 

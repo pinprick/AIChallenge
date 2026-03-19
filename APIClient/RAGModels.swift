@@ -125,24 +125,256 @@ struct RAGSearchRequest: Codable {
     let query: String
     let topK: Int
     let strategy: RAGStrategy?
+    let useQueryRewrite: Bool?
+    let useRelevanceFilter: Bool?
+    let topKBeforeFilter: Int?
+    let topKAfterFilter: Int?
+    let similarityThreshold: Double?
 
     enum CodingKeys: String, CodingKey {
         case query
         case topK = "top_k"
         case strategy
+        case useQueryRewrite = "use_query_rewrite"
+        case useRelevanceFilter = "use_relevance_filter"
+        case topKBeforeFilter = "top_k_before_filter"
+        case topKAfterFilter = "top_k_after_filter"
+        case similarityThreshold = "similarity_threshold"
     }
 }
 
 struct RAGSearchResponse: Codable {
+    let query: String?
+    let rewrittenQuery: String?
+    let retrieval: RetrievalDebugInfo?
     let results: [RAGSearchResult]
+    let payload: [String: RawJSONValue]?
 
-    init(results: [RAGSearchResult]) {
+    init(
+        query: String? = nil,
+        rewrittenQuery: String? = nil,
+        retrieval: RetrievalDebugInfo? = nil,
+        results: [RAGSearchResult],
+        payload: [String: RawJSONValue]? = nil
+    ) {
+        self.query = query
+        self.rewrittenQuery = rewrittenQuery
+        self.retrieval = retrieval
         self.results = results
+        self.payload = payload
     }
 
     init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        results = try container.decodeIfPresent([RAGSearchResult].self, forKey: .results) ?? []
+        if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+            query = try container.decodeIfPresent(String.self, forKey: .query)
+            rewrittenQuery = try container.decodeIfPresent(String.self, forKey: .rewrittenQuery)
+            retrieval = try container.decodeIfPresent(RetrievalDebugInfo.self, forKey: .retrieval)
+            results = try container.decodeIfPresent([RAGSearchResult].self, forKey: .results) ?? []
+            payload = nil
+            return
+        }
+
+        let singleValue = try decoder.singleValueContainer()
+        if let payload = try? singleValue.decode([String: RawJSONValue].self) {
+            self.payload = payload
+            query = payload["query"]?.stringValue
+            rewrittenQuery = payload["rewritten_query"]?.stringValue
+            retrieval = payload["retrieval"].flatMap {
+                guard let object = $0.objectValue else { return nil }
+                return RetrievalDebugInfo(payload: object)
+            }
+            results = payload["results"]?.decodeArray([RAGSearchResult].self) ?? []
+        } else if let results = try? singleValue.decode([RAGSearchResult].self) {
+            query = nil
+            rewrittenQuery = nil
+            retrieval = nil
+            self.results = results
+            payload = nil
+        } else {
+            query = nil
+            rewrittenQuery = nil
+            retrieval = nil
+            results = []
+            payload = nil
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case query
+        case rewrittenQuery = "rewritten_query"
+        case retrieval
+        case results
+    }
+}
+
+struct RetrievalDebugInfo: Codable {
+    let topKBeforeFilter: Int?
+    let topKAfterFilter: Int?
+    let similarityThreshold: Double?
+    let filterEnabled: Bool?
+    let rewriteEnabled: Bool?
+    let retrievedCountBeforeFilter: Int?
+    let retrievedCountAfterFilter: Int?
+    let payload: [String: RawJSONValue]
+
+    init(payload: [String: RawJSONValue]) {
+        self.payload = payload
+        topKBeforeFilter = payload["top_k_before_filter"]?.intValue
+        topKAfterFilter = payload["top_k_after_filter"]?.intValue
+        similarityThreshold = payload["similarity_threshold"]?.doubleValue
+        filterEnabled = payload["filter_enabled"]?.boolCoercedValue
+            ?? payload["use_relevance_filter"]?.boolCoercedValue
+        rewriteEnabled = payload["rewrite_enabled"]?.boolCoercedValue
+            ?? payload["use_query_rewrite"]?.boolCoercedValue
+        retrievedCountBeforeFilter = payload["retrieved_count_before_filter"]?.intValue
+        retrievedCountAfterFilter = payload["retrieved_count_after_filter"]?.intValue
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let payload = try container.decode([String: RawJSONValue].self)
+        self.init(payload: payload)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(payload)
+    }
+}
+
+struct CompareRetrievalRequest: Codable {
+    let query: String
+    let topK: Int?
+    let strategy: RAGStrategy?
+    let topKBeforeFilter: Int?
+    let topKAfterFilter: Int?
+    let similarityThreshold: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case query
+        case topK = "top_k"
+        case strategy
+        case topKBeforeFilter = "top_k_before_filter"
+        case topKAfterFilter = "top_k_after_filter"
+        case similarityThreshold = "similarity_threshold"
+    }
+}
+
+struct CompareRetrievalResponse: Codable {
+    let modes: [RetrievalModeResult]
+    let payload: [String: RawJSONValue]?
+
+    init(modes: [RetrievalModeResult], payload: [String: RawJSONValue]? = nil) {
+        self.modes = modes
+        self.payload = payload
+    }
+
+    init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+            modes = try container.decodeIfPresent([RetrievalModeResult].self, forKey: .modes) ?? []
+            payload = nil
+            return
+        }
+
+        let singleValue = try decoder.singleValueContainer()
+        if let payload = try? singleValue.decode([String: RawJSONValue].self) {
+            self.payload = payload
+
+            if let modes = payload["modes"]?.decodeArray([RetrievalModeResult].self) {
+                self.modes = modes
+                return
+            }
+
+            let fallbackModes = payload.compactMap { key, value -> RetrievalModeResult? in
+                guard let object = value.objectValue else { return nil }
+                return RetrievalModeResult(mode: key, payload: object)
+            }
+            self.modes = fallbackModes.sorted { $0.mode < $1.mode }
+        } else {
+            modes = []
+            payload = nil
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case modes
+    }
+}
+
+struct RetrievalModeResult: Codable, Identifiable {
+    let mode: String
+    let label: String?
+    let query: String?
+    let rewrittenQuery: String?
+    let retrieval: RetrievalDebugInfo?
+    let results: [RAGSearchResult]
+    let summary: String?
+    let payload: [String: RawJSONValue]?
+
+    var id: String { mode }
+
+    init(
+        mode: String,
+        label: String? = nil,
+        query: String? = nil,
+        rewrittenQuery: String? = nil,
+        retrieval: RetrievalDebugInfo? = nil,
+        results: [RAGSearchResult] = [],
+        summary: String? = nil,
+        payload: [String: RawJSONValue]? = nil
+    ) {
+        self.mode = mode
+        self.label = label
+        self.query = query
+        self.rewrittenQuery = rewrittenQuery
+        self.retrieval = retrieval
+        self.results = results
+        self.summary = summary
+        self.payload = payload
+    }
+
+    init(mode: String, payload: [String: RawJSONValue]) {
+        self.mode = mode
+        self.label = payload["label"]?.stringValue
+        self.query = payload["query"]?.stringValue
+        self.rewrittenQuery = payload["rewritten_query"]?.stringValue
+        self.retrieval = payload["retrieval"].flatMap {
+            guard let object = $0.objectValue else { return nil }
+            return RetrievalDebugInfo(payload: object)
+        }
+        self.results = payload["results"]?.decodeArray([RAGSearchResult].self) ?? []
+        self.summary = payload["summary"]?.stringValue
+        self.payload = payload
+    }
+
+    init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+            self.init(
+                mode: try container.decodeIfPresent(String.self, forKey: .mode) ?? "unknown",
+                label: try container.decodeIfPresent(String.self, forKey: .label),
+                query: try container.decodeIfPresent(String.self, forKey: .query),
+                rewrittenQuery: try container.decodeIfPresent(String.self, forKey: .rewrittenQuery),
+                retrieval: try container.decodeIfPresent(RetrievalDebugInfo.self, forKey: .retrieval),
+                results: try container.decodeIfPresent([RAGSearchResult].self, forKey: .results) ?? [],
+                summary: try container.decodeIfPresent(String.self, forKey: .summary),
+                payload: nil
+            )
+            return
+        }
+
+        let singleValue = try decoder.singleValueContainer()
+        let payload = try singleValue.decode([String: RawJSONValue].self)
+        self.init(mode: payload["mode"]?.stringValue ?? "unknown", payload: payload)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case label
+        case query
+        case rewrittenQuery = "rewritten_query"
+        case retrieval
+        case results
+        case summary
     }
 }
 
@@ -209,5 +441,32 @@ extension RawJSONValue {
         default:
             return nil
         }
+    }
+
+    var boolCoercedValue: Bool? {
+        switch self {
+        case .bool(let value):
+            return value
+        case .string(let value):
+            switch value.lowercased() {
+            case "true", "1", "yes", "on":
+                return true
+            case "false", "0", "no", "off":
+                return false
+            default:
+                return nil
+            }
+        case .number(let value):
+            return value != 0
+        default:
+            return nil
+        }
+    }
+
+    func decodeArray<T: Decodable>(_ type: T.Type) -> T? {
+        guard let data = try? jsonData() else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try? decoder.decode(T.self, from: data)
     }
 }

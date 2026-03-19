@@ -5,12 +5,14 @@ protocol RAGServicing: Sendable {
     func buildIndex(strategy: RAGStrategy) async throws -> RAGBuildIndexResponse
     func compare() async throws -> RAGCompareResponse
     func search(request: RAGSearchRequest) async throws -> RAGSearchResponse
+    func compareRetrievalModes(request: CompareRetrievalRequest) async throws -> CompareRetrievalResponse?
 }
 
 enum RAGServiceError: LocalizedError {
     case invalidBaseURL
     case emptyQuery
     case invalidResponse
+    case endpointUnavailable
     case serverError(statusCode: Int, body: String?)
     case decodingFailed
     case transport(Error)
@@ -23,6 +25,8 @@ enum RAGServiceError: LocalizedError {
             return "Search query cannot be empty."
         case .invalidResponse:
             return "Invalid response from RAG service."
+        case .endpointUnavailable:
+            return "This RAG server does not expose retrieval mode comparison."
         case .serverError(let statusCode, let body):
             if let body, !body.isEmpty {
                 return "RAG service returned HTTP \(statusCode): \(body)"
@@ -85,9 +89,47 @@ final class RAGService: RAGServicing, @unchecked Sendable {
         let normalizedRequest = RAGSearchRequest(
             query: trimmed,
             topK: clampedTopK,
-            strategy: request.strategy
+            strategy: request.strategy,
+            useQueryRewrite: request.useQueryRewrite,
+            useRelevanceFilter: request.useRelevanceFilter,
+            topKBeforeFilter: request.topKBeforeFilter.map { min(max($0, 1), 100) },
+            topKAfterFilter: request.topKAfterFilter.map { min(max($0, 1), 100) },
+            similarityThreshold: request.similarityThreshold.map { min(max($0, 0), 1) }
         )
+        debugLog(searchLogSummary(for: normalizedRequest))
         return try await send(path: "search", method: "POST", body: normalizedRequest)
+    }
+
+    func compareRetrievalModes(request: CompareRetrievalRequest) async throws -> CompareRetrievalResponse? {
+        let trimmed = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw RAGServiceError.emptyQuery
+        }
+
+        let normalizedRequest = CompareRetrievalRequest(
+            query: trimmed,
+            topK: request.topK.map { min(max($0, 1), 50) },
+            strategy: request.strategy,
+            topKBeforeFilter: request.topKBeforeFilter.map { min(max($0, 1), 100) },
+            topKAfterFilter: request.topKAfterFilter.map { min(max($0, 1), 100) },
+            similarityThreshold: request.similarityThreshold.map { min(max($0, 0), 1) }
+        )
+
+        let paths = ["compare-retrieval", "search/compare-modes"]
+        for path in paths {
+            do {
+                debugLog("compare_modes request path=\(path) query=\"\(trimmed)\"")
+                return try await send(path: path, method: "POST", body: normalizedRequest)
+            } catch let error as RAGServiceError {
+                if case .serverError(let statusCode, _) = error, statusCode == 404 {
+                    debugLog("compare_modes unavailable path=\(path)")
+                    continue
+                }
+                throw error
+            }
+        }
+
+        return nil
     }
 
     private func send<Response: Decodable, Body: Encodable>(
@@ -162,5 +204,20 @@ final class RAGService: RAGServicing, @unchecked Sendable {
     private func debugLog(_ message: String) {
         guard AppSettings.verboseLogging() else { return }
         print("🗂️ RAG \(message)")
+    }
+
+    private func searchLogSummary(for request: RAGSearchRequest) -> String {
+        let parts = [
+            "search",
+            "query=\"\(request.query)\"",
+            "topK=\(request.topK)",
+            "strategy=\(request.strategy?.rawValue ?? "auto")",
+            "rewrite=\(request.useQueryRewrite.map(String.init(describing:)) ?? "nil")",
+            "filter=\(request.useRelevanceFilter.map(String.init(describing:)) ?? "nil")",
+            "before=\(request.topKBeforeFilter.map(String.init) ?? "nil")",
+            "after=\(request.topKAfterFilter.map(String.init) ?? "nil")",
+            "threshold=\(request.similarityThreshold.map { String(format: "%.2f", $0) } ?? "nil")"
+        ]
+        return parts.joined(separator: " ")
     }
 }
