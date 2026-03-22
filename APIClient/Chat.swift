@@ -88,6 +88,11 @@ struct ChatRAGDebugSnapshot: Codable {
     var rewriteErrorDescription: String?
     var retrieval: RetrievalDebugInfo?
     var resultCount: Int
+    var answer: String?
+    var sources: [RAGGroundedSource]
+    var quotes: [RAGGroundedQuote]
+    var isInsufficientContext: Bool
+    var groundingValidationIssues: [String]
 
     init(
         originalQuery: String? = nil,
@@ -98,7 +103,12 @@ struct ChatRAGDebugSnapshot: Codable {
         rewriteFailed: Bool = false,
         rewriteErrorDescription: String? = nil,
         retrieval: RetrievalDebugInfo? = nil,
-        resultCount: Int = 0
+        resultCount: Int = 0,
+        answer: String? = nil,
+        sources: [RAGGroundedSource] = [],
+        quotes: [RAGGroundedQuote] = [],
+        isInsufficientContext: Bool = false,
+        groundingValidationIssues: [String] = []
     ) {
         self.originalQuery = originalQuery
         self.retrievalQuery = retrievalQuery
@@ -109,6 +119,11 @@ struct ChatRAGDebugSnapshot: Codable {
         self.rewriteErrorDescription = rewriteErrorDescription
         self.retrieval = retrieval
         self.resultCount = resultCount
+        self.answer = answer
+        self.sources = sources
+        self.quotes = quotes
+        self.isInsufficientContext = isInsufficientContext
+        self.groundingValidationIssues = groundingValidationIssues
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -121,6 +136,11 @@ struct ChatRAGDebugSnapshot: Codable {
         case rewriteErrorDescription
         case retrieval
         case resultCount
+        case answer
+        case sources
+        case quotes
+        case isInsufficientContext
+        case groundingValidationIssues
     }
 
     init(from decoder: Decoder) throws {
@@ -134,6 +154,11 @@ struct ChatRAGDebugSnapshot: Codable {
         rewriteErrorDescription = try container.decodeIfPresent(String.self, forKey: .rewriteErrorDescription)
         retrieval = try container.decodeIfPresent(RetrievalDebugInfo.self, forKey: .retrieval)
         resultCount = try container.decodeIfPresent(Int.self, forKey: .resultCount) ?? 0
+        answer = try container.decodeIfPresent(String.self, forKey: .answer)
+        sources = try container.decodeIfPresent([RAGGroundedSource].self, forKey: .sources) ?? []
+        quotes = try container.decodeIfPresent([RAGGroundedQuote].self, forKey: .quotes) ?? []
+        isInsufficientContext = try container.decodeIfPresent(Bool.self, forKey: .isInsufficientContext) ?? false
+        groundingValidationIssues = try container.decodeIfPresent([String].self, forKey: .groundingValidationIssues) ?? []
     }
 }
 

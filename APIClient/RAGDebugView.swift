@@ -96,15 +96,18 @@ final class RAGDebugViewModel: ObservableObject {
     private let service: any RAGServicing
     private let keychain: KeychainManaging
     private let rewriteService: RAGQueryRewriteService
+    private let groundedAnswerService: RAGGroundedAnswerService
 
     init(
         service: any RAGServicing = RAGService(),
         keychain: KeychainManaging = KeychainManager(),
-        rewriteService: RAGQueryRewriteService = RAGQueryRewriteService()
+        rewriteService: RAGQueryRewriteService = RAGQueryRewriteService(),
+        groundedAnswerService: RAGGroundedAnswerService = RAGGroundedAnswerService(client: OpenAIClient())
     ) {
         self.service = service
         self.keychain = keychain
         self.rewriteService = rewriteService
+        self.groundedAnswerService = groundedAnswerService
         if let strategy = AppSettings.ragDefaultStrategy() {
             self.searchStrategy = strategy == .fixed ? .fixed : .structured
         }
@@ -175,6 +178,7 @@ final class RAGDebugViewModel: ObservableObject {
 
         do {
             let response = try await service.search(request: makeSearchRequest(query: resolution.retrievalQuery, rewriteMode: resolution.rewriteMode))
+            let grounded = await synthesizeGroundedAnswer(for: response, originalQuery: searchQuery)
             searchResponse = response
             searchDebugSnapshot = ChatRAGDebugSnapshot(
                 originalQuery: searchQuery,
@@ -185,7 +189,12 @@ final class RAGDebugViewModel: ObservableObject {
                 rewriteFailed: resolution.rewriteFailed,
                 rewriteErrorDescription: resolution.rewriteErrorDescription,
                 retrieval: response.retrieval,
-                resultCount: response.results.count
+                resultCount: response.results.count,
+                answer: grounded.answer,
+                sources: grounded.sources,
+                quotes: grounded.quotes,
+                isInsufficientContext: response.isInsufficientContext,
+                groundingValidationIssues: grounded.validationIssues
             )
             searchResults = response.results
             searchStatus = .success
@@ -206,6 +215,37 @@ final class RAGDebugViewModel: ObservableObject {
             searchError = userMessage(for: error)
             searchStatus = .failure
         }
+    }
+
+    private func synthesizeGroundedAnswer(
+        for response: RAGSearchResponse,
+        originalQuery: String
+    ) async -> RAGGroundedAnswerResult {
+        if response.isInsufficientContext || response.results.isEmpty {
+            return await groundedAnswerService.synthesize(
+                query: originalQuery,
+                response: response,
+                apiKey: ""
+            )
+        }
+
+        guard let apiKey = keychain.readKey()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !apiKey.isEmpty else {
+            return RAGGroundedAnswerResult(
+                answer: RAGGroundedAnswerService.invalidGroundingAnswer,
+                sources: response.sources,
+                quotes: response.quotes,
+                isInsufficientContext: false,
+                validationIssues: ["Missing API key for grounded answer synthesis."],
+                fallbackReason: "missing_api_key"
+            )
+        }
+
+        return await groundedAnswerService.synthesize(
+            query: originalQuery,
+            response: response,
+            apiKey: apiKey
+        )
     }
 
     func compareRetrievalModes() async {
@@ -379,7 +419,8 @@ struct RAGDebugView: View {
             wrappedValue: RAGDebugViewModel(
                 service: service,
                 keychain: keychain,
-                rewriteService: RAGQueryRewriteService(client: openAIClient)
+                rewriteService: RAGQueryRewriteService(client: openAIClient),
+                groundedAnswerService: RAGGroundedAnswerService(client: openAIClient)
             )
         )
     }
@@ -390,6 +431,7 @@ struct RAGDebugView: View {
             healthSection
             buildIndexSection
             compareChunkingSection
+            exampleQueriesSection
             searchSection
             searchDebugSection
             searchResultsSection
@@ -513,6 +555,27 @@ struct RAGDebugView: View {
         }
     }
 
+    private var exampleQueriesSection: some View {
+        Section("Example Queries") {
+            ForEach(exampleQueries, id: \.query) { example in
+                Button {
+                    viewModel.searchQuery = example.query
+                    if viewModel.compareRetrievalQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        viewModel.compareRetrievalQuery = example.query
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(example.query)
+                            .foregroundStyle(.primary)
+                        Text("\(example.category.capitalized) • \(example.expected)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
     private var searchSection: some View {
         Section("Search") {
             VStack(alignment: .leading, spacing: 12) {
@@ -604,6 +667,19 @@ struct RAGDebugView: View {
                 metadataRow("Similarity threshold", value: snapshot.retrieval?.similarityThreshold.map { String(format: "%.2f", $0) } ?? "—")
                 metadataRow("Retrieved before filter", value: stringValue(snapshot.retrieval?.retrievedCountBeforeFilter))
                 metadataRow("Retrieved after filter", value: stringValue(snapshot.retrieval?.retrievedCountAfterFilter))
+                metadataRow("Insufficient context", value: snapshot.isInsufficientContext ? "Yes" : "No")
+                if !snapshot.groundingValidationIssues.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Validation")
+                            .font(.subheadline.weight(.semibold))
+                        ForEach(snapshot.groundingValidationIssues, id: \.self) { issue in
+                            Text(issue)
+                                .font(.footnote)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
             } else {
                 Text("No retrieval debug info yet. Run search against an updated server to inspect rewrite/filter behavior.")
                     .foregroundStyle(.secondary)
@@ -611,8 +687,19 @@ struct RAGDebugView: View {
         }
     }
 
+    @ViewBuilder
     private var searchResultsSection: some View {
-        Section("Search Results") {
+        Section("Grounded Answer") {
+            if let snapshot = viewModel.searchDebugSnapshot,
+               snapshot.answer != nil || snapshot.isInsufficientContext {
+                groundedAnswerCard(snapshot)
+            } else {
+                Text("No grounded answer yet. Run a query to inspect answer, sources, and quotes.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+
+        Section("Retrieved Chunks") {
             if viewModel.searchStatus == .loading && viewModel.searchResults.isEmpty {
                 HStack {
                     Spacer()
@@ -744,6 +831,67 @@ struct RAGDebugView: View {
         .padding(.vertical, 4)
     }
 
+    @ViewBuilder
+    private func groundedAnswerCard(_ snapshot: ChatRAGDebugSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(snapshot.answer ?? "—")
+                .font(.body)
+                .textSelection(.enabled)
+
+            if snapshot.isInsufficientContext {
+                Text("Недостаточно данных. Уточните вопрос.")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.orange)
+            }
+
+            if !snapshot.sources.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Sources")
+                        .font(.subheadline.weight(.semibold))
+                    ForEach(snapshot.sources) { source in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.source)
+                            Text("\(nonEmpty(source.section)) • \(source.chunkID)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            if !snapshot.quotes.isEmpty {
+                DisclosureGroup("Quotes (\(snapshot.quotes.count))") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(snapshot.quotes) { quote in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(quote.chunkID)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text("\"\(quote.text)\"")
+                                    .font(.footnote)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+
+            if !snapshot.groundingValidationIssues.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Validation")
+                        .font(.subheadline.weight(.semibold))
+                    ForEach(snapshot.groundingValidationIssues, id: \.self) { issue in
+                        Text(issue)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
     private func actionButton(title: String, isLoading: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
@@ -868,5 +1016,30 @@ struct RAGDebugView: View {
         mode
             .replacingOccurrences(of: "_", with: " ")
             .capitalized
+    }
+
+    private var exampleQueries: [(category: String, query: String, expected: String)] {
+        [
+            (
+                "normal",
+                "How does vector search work in this project?",
+                "Good retrieval should produce grounded sources and quotes."
+            ),
+            (
+                "normal",
+                "What is structured chunking?",
+                "Should cite chunks that describe section-aware chunking."
+            ),
+            (
+                "edge",
+                "How are retrieval results filtered before the final answer?",
+                "Can land on a partial but still grounded answer."
+            ),
+            (
+                "failure",
+                "What is the capital of Mars colony seven?",
+                "Should trigger the insufficient-context fallback."
+            )
+        ]
     }
 }

@@ -448,9 +448,7 @@ struct OpenAIClient: OpenAIClientProtocol {
             tools: []
         )
 
-        let texts: [String] = payload.output.flatMap { output in
-            (output.content ?? []).compactMap { $0.text }
-        }
+        let texts = extractMessageTexts(from: payload)
 
         guard !texts.isEmpty else {
             throw OpenAIClientError.missingOutput
@@ -465,6 +463,31 @@ struct OpenAIClient: OpenAIClientProtocol {
             text: texts.joined(separator: "\n\n"),
             usage: usage
         )
+    }
+
+    private func extractMessageTexts(from payload: APIResponsePayload) -> [String] {
+        let itemTexts = payload.outputItems.flatMap { item in
+            (item.content ?? []).compactMap { content -> String? in
+                guard let text = content.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty else {
+                    return nil
+                }
+                return text
+            }
+        }
+        if !itemTexts.isEmpty {
+            return itemTexts
+        }
+
+        return payload.output.flatMap { output in
+            (output.content ?? []).compactMap { content -> String? in
+                guard let text = content.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty else {
+                    return nil
+                }
+                return text
+            }
+        }
     }
 
     private func sendRequest(

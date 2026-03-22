@@ -40,6 +40,7 @@ struct ChatDetailView: View {
     @State private var responseMode: ResponseContentMode = .artifact
     @State private var expandedArtifactIDs: Set<String> = []
     @State private var isRawJSONExpanded: Bool = false
+    @State private var isGroundedQuotesExpanded: Bool = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -318,6 +319,10 @@ struct ChatDetailView: View {
                         ltSaveText = message.content
                     }
                 }
+
+            if message.role == .assistant, let grounding = message.grounding {
+                groundedMessageCard(grounding)
+            }
         }
     }
 
@@ -391,6 +396,56 @@ struct ChatDetailView: View {
                 Text("Invariant conflicts: \(violations.count)")
                     .font(.caption)
                     .foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func groundedMessageCard(_ grounding: MessageGrounding) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Grounded RAG")
+                .font(.subheadline.weight(.semibold))
+
+            Text(grounding.answer)
+                .font(.footnote)
+                .textSelection(.enabled)
+
+            if grounding.isInsufficientContext {
+                Text("Недостаточно данных. Уточните вопрос.")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+            }
+
+            if !grounding.sources.isEmpty {
+                Text("Sources")
+                    .font(.caption.weight(.semibold))
+                ForEach(grounding.sources) { source in
+                    Text("\(source.source) • \((source.section.isEmpty ? "—" : source.section)) • \(source.chunkID)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if !grounding.quotes.isEmpty {
+                DisclosureGroup("Quotes (\(grounding.quotes.count))", isExpanded: $isGroundedQuotesExpanded) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(grounding.quotes) { quote in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(quote.chunkID)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text("\"\(quote.text)\"")
+                                    .font(.caption)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .padding(.top, 6)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

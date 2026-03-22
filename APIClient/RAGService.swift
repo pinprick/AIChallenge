@@ -63,7 +63,6 @@ final class RAGService: RAGServicing, @unchecked Sendable {
         self.encoder = encoder
 
         let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
         self.decoder = decoder
     }
 
@@ -89,7 +88,7 @@ final class RAGService: RAGServicing, @unchecked Sendable {
         let normalizedRequest = RAGSearchRequest(
             query: trimmed,
             topK: clampedTopK,
-            strategy: request.strategy,
+            strategy: .fixed,
             useQueryRewrite: request.useQueryRewrite,
             useRelevanceFilter: request.useRelevanceFilter,
             topKBeforeFilter: request.topKBeforeFilter.map { min(max($0, 1), 100) },

@@ -31,6 +31,50 @@ struct PromptAssemblyInspectorView: View {
                     row("Threshold", ragDebugSnapshot.retrieval?.similarityThreshold.map { String(format: "%.2f", $0) } ?? "—")
                     row("Retrieved before", ragDebugSnapshot.retrieval?.retrievedCountBeforeFilter.map(String.init) ?? "—")
                     row("Retrieved after", ragDebugSnapshot.retrieval?.retrievedCountAfterFilter.map(String.init) ?? "—")
+                    row("Insufficient context", ragDebugSnapshot.isInsufficientContext ? "Yes" : "No")
+                }
+
+                if let answer = ragDebugSnapshot.answer {
+                    Section("Grounded Answer") {
+                        Text(answer)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                if !ragDebugSnapshot.sources.isEmpty {
+                    Section("Grounded Sources") {
+                        ForEach(ragDebugSnapshot.sources) { source in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(source.source)
+                                Text("\(source.section.isEmpty ? "—" : source.section) • \(source.chunkID)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                if !ragDebugSnapshot.quotes.isEmpty {
+                    Section("Grounded Quotes") {
+                        ForEach(ragDebugSnapshot.quotes) { quote in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(quote.chunkID)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text("\"\(quote.text)\"")
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+
+                if !ragDebugSnapshot.groundingValidationIssues.isEmpty {
+                    Section("Grounding Validation") {
+                        ForEach(ragDebugSnapshot.groundingValidationIssues, id: \.self) { issue in
+                            Text(issue)
+                                .foregroundStyle(.red)
+                        }
+                    }
                 }
             }
 

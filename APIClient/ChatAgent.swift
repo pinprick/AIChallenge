@@ -270,6 +270,62 @@ final class ChatAgent {
         chat.updatedAt = Date()
         try store.save(chat: chat)
 
+        if chat.lastRAGDebugSnapshot?.isInsufficientContext == true {
+            let assistantVisibleText = "Недостаточно данных. Уточните вопрос."
+            let assistantMessage = Message(
+                chatId: chat.id,
+                role: .assistant,
+                content: assistantVisibleText,
+                inputTokens: 0,
+                outputTokens: 0,
+                totalTokens: 0,
+                latencyMs: 0,
+                grounding: MessageGrounding(snapshot: chat.lastRAGDebugSnapshot)
+            )
+            chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
+            chat.agentRunTraces.append(makePlainChatTrace(userText: trimmed, responseText: assistantVisibleText))
+
+            let metrics = TurnMetrics(
+                userMessageTokens: userMessageTokens,
+                historyTokens: historyTokens,
+                systemTokens: systemTokens,
+                plannedInputTokens: plannedInputTokens,
+                requestInputTokens: 0,
+                responseOutputTokens: 0,
+                totalTokens: 0,
+                costInput: nil,
+                costOutput: nil,
+                costTotal: nil,
+                modelName: modelName,
+                tokenCountMode: mode.rawValue,
+                isLocalEstimate: mode == .localEstimate,
+                timestamp: timestamp,
+                latencyMs: 0,
+                overflowPlanned: overflowPlanned,
+                overflowError: false,
+                errorDescription: nil
+            )
+            let turn = TurnRecord(
+                userText: trimmed,
+                requestInputDump: requestInputDump,
+                responseText: assistantVisibleText,
+                rawError: nil,
+                metrics: metrics
+            )
+
+            chat.turns.append(turn)
+            chat.updatedAt = Date()
+            try store.save(chat: chat)
+            printLog(for: turn)
+
+            return AgentResponse(
+                fullText: assistantVisibleText,
+                usageTokens: OpenAIResponse.Usage(inputTokens: 0, outputTokens: 0),
+                modelId: modelName,
+                turn: turn
+            )
+        }
+
         let start = DispatchTime.now().uptimeNanoseconds
 
         do {
@@ -451,7 +507,8 @@ final class ChatAgent {
                 inputTokens: response.usage.inputTokens,
                 outputTokens: response.usage.outputTokens,
                 totalTokens: response.usage.inputTokens + response.usage.outputTokens,
-                latencyMs: latencyMs
+                latencyMs: latencyMs,
+                grounding: MessageGrounding(snapshot: chat.lastRAGDebugSnapshot)
             )
             chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
 
@@ -1662,6 +1719,11 @@ final class ChatAgent {
 
         do {
             let response = try await ragService.search(request: request)
+            let grounded = await RAGGroundedAnswerService(client: client).synthesize(
+                query: query,
+                response: response,
+                apiKey: apiKey
+            )
 
             let formatted = RAGContextFormatter.format(
                 results: response.results,
@@ -1683,7 +1745,12 @@ final class ChatAgent {
                 rewriteFailed: rewriteResolution.rewriteFailed,
                 rewriteErrorDescription: rewriteResolution.rewriteErrorDescription,
                 retrieval: response.retrieval,
-                resultCount: response.results.count
+                resultCount: response.results.count,
+                answer: grounded.answer,
+                sources: grounded.sources,
+                quotes: grounded.quotes,
+                isInsufficientContext: response.isInsufficientContext,
+                groundingValidationIssues: grounded.validationIssues
             )
             if let formatted {
                 let previewTitles = response.results.prefix(3).map { summarizeForLog($0.title.isEmpty ? $0.section : $0.title) }
@@ -1700,6 +1767,12 @@ final class ChatAgent {
                 verboseLog(
                     "🧠 rag_pipeline rewrite=\(retrieval.rewriteEnabled.map(String.init(describing:)) ?? "nil") filter=\(retrieval.filterEnabled.map(String.init(describing:)) ?? "nil") before_count=\(retrieval.retrievedCountBeforeFilter.map(String.init) ?? "nil") after_count=\(retrieval.retrievedCountAfterFilter.map(String.init) ?? "nil")"
                 )
+            }
+            if grounded.fallbackReason != nil {
+                verboseLog("🧠 rag_grounding_fallback reason=\(grounded.fallbackReason ?? "unknown")")
+            }
+            if !grounded.validationIssues.isEmpty {
+                verboseLog("🧠 rag_grounding_invalid issues=\(grounded.validationIssues.joined(separator: " | "))")
             }
             return (formatted, snapshot)
         } catch {

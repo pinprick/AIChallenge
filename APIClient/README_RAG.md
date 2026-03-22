@@ -1,30 +1,177 @@
 # RAG Integration
 
-This document describes how Retrieval-Augmented Generation (RAG) is currently integrated into the iOS app.
+This document describes how Retrieval-Augmented Generation (RAG) is integrated into the iOS app and how to run the local Python RAG server.
 
 ## Overview
 
-The app integrates with an existing local RAG HTTP server and supports all current server endpoints:
+The app integrates with a local FastAPI RAG server in the sibling `rag/` project. The server owns:
+
+- document loading
+- chunking
+- embeddings
+- FAISS index storage
+- retrieval
+- grounded answer generation
+
+The iOS app does not build embeddings or indexes locally. It calls the server, decodes the response, and uses retrieved chunks to enrich the LLM prompt when RAG is enabled for a chat.
+
+The current grounded response contract from `POST /search` includes:
+
+```json
+{
+  "answer": "string",
+  "sources": [
+    {
+      "source": "string",
+      "section": "string",
+      "chunk_id": "string"
+    }
+  ],
+  "quotes": [
+    {
+      "chunk_id": "string",
+      "text": "string"
+    }
+  ],
+  "is_insufficient_context": false,
+  "results": [
+    {
+      "text": "string",
+      "score": 0.91,
+      "source": "string",
+      "title": "string",
+      "section": "string",
+      "chunk_id": "string",
+      "strategy": "structured"
+    }
+  ]
+}
+```
+
+For backward compatibility, the app still supports older payloads that only return `results`.
+
+## Server Endpoints
+
+The app currently integrates with these server endpoints:
 
 - `GET /health`
 - `POST /build-index`
 - `GET /compare`
 - `POST /search`
+- `POST /compare-retrieval`
+- `GET /search-examples`
 
-The iOS app does not build embeddings or indexes locally. It only calls the server and uses the returned retrieval results to enrich the LLM prompt when RAG is enabled for a chat.
+## Running The RAG Server With `uv`
 
-## Main Components
+From the workspace root:
+
+```bash
+cd /Users/pinprick/Documents/projects/AIChallenge/rag
+uv venv
+uv pip install -r requirements.txt
+uv run uvicorn app.main:app --reload --port 8001
+```
+
+If you prefer to activate the virtual environment:
+
+```bash
+cd /Users/pinprick/Documents/projects/AIChallenge/rag
+uv venv
+source .venv/bin/activate
+uv pip install -r requirements.txt
+uv run uvicorn app.main:app --reload --port 8001
+```
+
+## Ollama Requirements
+
+The server expects Ollama to be running locally and uses:
+
+- embeddings model: `nomic-embed-text`
+- generation model: `llama3.2:3b`
+
+Install them with:
+
+```bash
+ollama pull nomic-embed-text
+ollama pull llama3.2:3b
+```
+
+## First-Time Setup
+
+Generate sample files if needed:
+
+```bash
+cd /Users/pinprick/Documents/projects/AIChallenge/rag
+uv run python scripts/sample_data.py
+```
+
+Build an index:
+
+```bash
+curl -X POST http://localhost:8001/build-index \
+  -H "Content-Type: application/json" \
+  -d '{"strategy":"structured"}'
+```
+
+Check the server:
+
+```bash
+curl http://localhost:8001/health
+curl http://localhost:8001/search-examples
+```
+
+## Search Behavior
+
+`POST /search` now does more than raw retrieval.
+
+Server flow:
+
+1. retrieve candidate chunks with metadata
+2. apply query rewrite and relevance filtering if enabled
+3. compare the best score with `grounded_answer_threshold`
+4. if score is too low, return the insufficient-context response
+5. otherwise, ask the local generation model for a strict grounded JSON answer
+6. validate that:
+   - every `chunk_id` exists in retrieved chunks
+   - every quote is an exact substring of the matching chunk text
+   - grounded answers have sources and quotes unless context is insufficient
+
+If the best retrieval score is below the threshold, the server returns:
+
+```json
+{
+  "answer": "I don't know based on the available context. Please уточните вопрос.",
+  "sources": [],
+  "quotes": [],
+  "is_insufficient_context": true
+}
+```
+
+## Example Request
+
+```bash
+curl -X POST http://localhost:8001/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "What is structured chunking?",
+    "top_k": 5,
+    "strategy": "structured",
+    "debug": true
+  }'
+```
+
+## Main iOS Components
 
 - `RAGModels.swift`
-  Typed DTOs for the RAG API.
+  Typed DTOs for the RAG API, including grounded answer fields.
 - `RAGService.swift`
   URLSession-based async client for the RAG server.
 - `RAGContextFormatter.swift`
-  Formats retrieved chunks into a bounded prompt section.
+  Formats retrieved chunks into a bounded prompt section for chat requests.
 - `RAGDebugView.swift`
-  Manual debug UI for all RAG endpoints.
+  Manual debug UI for health, indexing, retrieval, grounded answers, and example queries.
 - `RAGResultDetailView.swift`
-  Detail screen for a search result.
+  Detail screen for an individual retrieved chunk.
 
 ## Configuration
 
@@ -33,6 +180,9 @@ Global RAG configuration is stored in `AppSettings`:
 - `ragBaseURL`
 - `ragDefaultTopK`
 - `ragDefaultStrategy`
+- `ragTopKBeforeFilter`
+- `ragTopKAfterFilter`
+- `ragSimilarityThreshold`
 
 These settings are editable in:
 
@@ -53,6 +203,7 @@ The chat model stores:
 
 - `isRAGEnabled: Bool`
 - `lastRAGContext: String?`
+- `lastRAGDebugSnapshot: ChatRAGDebugSnapshot?`
 
 The toggle lives in:
 
@@ -61,96 +212,30 @@ The toggle lives in:
 - section `Knowledge Base`
 - toggle `Use RAG`
 
-When enabled, the chat screen also shows a small "RAG enabled for this chat" badge.
+When enabled, the chat screen shows:
 
-Because the value is stored inside `Chat`, it is persisted with the rest of the chat state and survives app restarts.
-
-## Supported Endpoints
-
-### 1. Health
-
-`RAGService.health()` calls:
-
-- `GET /health`
-
-Used by the debug screen to confirm the RAG service is reachable.
-
-### 2. Build Index
-
-`RAGService.buildIndex(strategy:)` calls:
-
-- `POST /build-index`
-
-Request body:
-
-```json
-{
-  "strategy": "fixed"
-}
-```
-
-This is exposed in the debug UI so indexing can be triggered directly from the app.
-
-### 3. Compare
-
-`RAGService.compare()` calls:
-
-- `GET /compare`
-
-The debug screen renders the important stats for:
-
-- `fixed`
-- `structured`
-
-### 4. Search
-
-`RAGService.search(request:)` calls:
-
-- `POST /search`
-
-Request body:
-
-```json
-{
-  "query": "your query",
-  "top_k": 5,
-  "strategy": null
-}
-```
-
-Search is used in two places:
-
-- manually in the debug screen
-- automatically in the chat send pipeline when RAG is enabled for the chat
+- a small `RAG enabled` badge
+- the latest grounded answer card
+- grounded sources
+- collapsible grounded quotes
+- insufficient-context messaging when applicable
 
 ## Prompt Integration
 
 RAG is integrated into the existing prompt assembly flow without replacing the current architecture.
 
-Current flow:
+Current chat flow:
 
-1. User enters a message in the chat UI.
-2. `ChatAgent.send(...)` starts the normal agent pipeline.
-3. If `chat.isRAGEnabled == true`, the agent calls `RAGService.search(...)` before the LLM request.
-4. Retrieved results are passed through `RAGContextFormatter`.
-5. The formatter builds a separate prompt block:
+1. user enters a message in the chat UI
+2. `ChatAgent.send(...)` starts the normal agent pipeline
+3. if `chat.isRAGEnabled == true`, the agent calls `RAGService.search(...)`
+4. retrieved `results` are passed through `RAGContextFormatter`
+5. the formatter builds a separate prompt block from retrieved chunks
+6. `PromptAssembler` inserts that block as `Knowledge Base Context`
+7. grounded answer fields are stored in `lastRAGDebugSnapshot`
+8. the rest of the prompt pipeline stays unchanged
 
-```text
-[KNOWLEDGE BASE CONTEXT]
-
-Result 1
-Source: ...
-Title: ...
-Section: ...
-Strategy: ...
-Relevance score: ...
-Content:
-...
-```
-
-6. `PromptAssembler` inserts that block as a separate `Knowledge Base Context` section.
-7. The rest of the prompt pipeline stays unchanged.
-8. The assembled prompt is then sent to the LLM as usual.
+The app does not directly inject `answer`, `sources`, or `quotes` into the model output path. Those fields are used for inspection, grounding visibility, and debug UX.
 
 ## Prompt Size Control
 
@@ -170,11 +255,11 @@ RAG failures should not break the normal chat flow.
 
 Current behavior:
 
-- invalid base URL -> typed `RAGServiceError.invalidBaseURL`
-- empty search query -> typed `RAGServiceError.emptyQuery`
-- non-200 response -> typed `RAGServiceError.serverError`
-- timeout / transport failure -> typed `RAGServiceError.transport`
-- decode failure -> typed `RAGServiceError.decodingFailed`
+- invalid base URL -> `RAGServiceError.invalidBaseURL`
+- empty search query -> `RAGServiceError.emptyQuery`
+- non-200 response -> `RAGServiceError.serverError`
+- timeout / transport failure -> `RAGServiceError.transport`
+- decode failure -> `RAGServiceError.decodingFailed`
 
 In the chat pipeline:
 
@@ -182,11 +267,11 @@ In the chat pipeline:
 - the app continues without RAG context
 - the LLM request still goes through
 
-In the debug UI:
+In the grounded response path:
 
-- each section keeps its own state
-- errors are shown inline
-- one failed action does not clear unrelated sections
+- the client accepts grounded fields when present
+- the client still decodes old `results`-only responses
+- the client performs lightweight validation for debug display
 
 ## Debug Screen Structure
 
@@ -195,9 +280,13 @@ In the debug UI:
 1. `Service Configuration`
 2. `Health`
 3. `Build Index`
-4. `Compare Strategies`
-5. `Search`
-6. `Search Results`
+4. `Compare Chunking Strategies`
+5. `Example Queries`
+6. `Search`
+7. `Search Debug`
+8. `Grounded Answer`
+9. `Retrieved Chunks`
+10. `Compare Retrieval Modes`
 
 The screen is intended for manual testing of:
 
@@ -205,22 +294,21 @@ The screen is intended for manual testing of:
 - indexing
 - strategy comparison
 - retrieval quality
+- grounded answer quality
+- insufficient-context fallback behavior
+- quote and source validation
 
-Search results open a detail screen that shows:
+## Inspector Support
 
-- title
-- source
-- section
-- chunk ID
-- strategy
-- score
-- full chunk text
+The prompt inspector and RAG debug inspector now show:
 
-## Notes
-
-- The app currently assumes the server already exists and follows the documented API.
-- The app does not know how the server scans `documents`; that behavior is server-side.
-- Prompt inspector can show the last assembled RAG context after a chat request has been sent.
+- retrieval query / rewritten query
+- result count
+- grounded answer text
+- sources with `chunk_id`
+- quotes with `chunk_id`
+- insufficient-context flag
+- client-side grounding validation issues
 
 ## Files Touched By The Current Integration
 
@@ -236,3 +324,4 @@ Search results open a detail screen that shows:
 - `RAGContextFormatter.swift`
 - `RAGDebugView.swift`
 - `RAGResultDetailView.swift`
+- `PromptAssemblyInspectorView.swift`

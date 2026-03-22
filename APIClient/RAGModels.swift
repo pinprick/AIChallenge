@@ -144,6 +144,11 @@ struct RAGSearchRequest: Codable {
 }
 
 struct RAGSearchResponse: Codable {
+    let answer: String?
+    let sources: [RAGGroundedSource]
+    let quotes: [RAGGroundedQuote]
+    let isInsufficientContext: Bool
+    let bestScore: Double?
     let query: String?
     let rewrittenQuery: String?
     let retrieval: RetrievalDebugInfo?
@@ -151,12 +156,22 @@ struct RAGSearchResponse: Codable {
     let payload: [String: RawJSONValue]?
 
     init(
+        answer: String? = nil,
+        sources: [RAGGroundedSource] = [],
+        quotes: [RAGGroundedQuote] = [],
+        isInsufficientContext: Bool = false,
+        bestScore: Double? = nil,
         query: String? = nil,
         rewrittenQuery: String? = nil,
         retrieval: RetrievalDebugInfo? = nil,
         results: [RAGSearchResult],
         payload: [String: RawJSONValue]? = nil
     ) {
+        self.answer = answer
+        self.sources = sources
+        self.quotes = quotes
+        self.isInsufficientContext = isInsufficientContext
+        self.bestScore = bestScore
         self.query = query
         self.rewrittenQuery = rewrittenQuery
         self.retrieval = retrieval
@@ -166,6 +181,11 @@ struct RAGSearchResponse: Codable {
 
     init(from decoder: Decoder) throws {
         if let container = try? decoder.container(keyedBy: CodingKeys.self) {
+            answer = try container.decodeIfPresent(String.self, forKey: .answer)
+            sources = try container.decodeIfPresent([RAGGroundedSource].self, forKey: .sources) ?? []
+            quotes = try container.decodeIfPresent([RAGGroundedQuote].self, forKey: .quotes) ?? []
+            isInsufficientContext = try container.decodeIfPresent(Bool.self, forKey: .isInsufficientContext) ?? false
+            bestScore = try container.decodeIfPresent(Double.self, forKey: .bestScore)
             query = try container.decodeIfPresent(String.self, forKey: .query)
             rewrittenQuery = try container.decodeIfPresent(String.self, forKey: .rewrittenQuery)
             retrieval = try container.decodeIfPresent(RetrievalDebugInfo.self, forKey: .retrieval)
@@ -177,6 +197,11 @@ struct RAGSearchResponse: Codable {
         let singleValue = try decoder.singleValueContainer()
         if let payload = try? singleValue.decode([String: RawJSONValue].self) {
             self.payload = payload
+            answer = payload["answer"]?.stringValue
+            sources = payload["sources"]?.decodeArray([RAGGroundedSource].self) ?? []
+            quotes = payload["quotes"]?.decodeArray([RAGGroundedQuote].self) ?? []
+            isInsufficientContext = payload["is_insufficient_context"]?.boolCoercedValue ?? false
+            bestScore = payload["best_score"]?.doubleValue
             query = payload["query"]?.stringValue
             rewrittenQuery = payload["rewritten_query"]?.stringValue
             retrieval = payload["retrieval"].flatMap {
@@ -185,12 +210,22 @@ struct RAGSearchResponse: Codable {
             }
             results = payload["results"]?.decodeArray([RAGSearchResult].self) ?? []
         } else if let results = try? singleValue.decode([RAGSearchResult].self) {
+            answer = nil
+            sources = []
+            quotes = []
+            isInsufficientContext = false
+            bestScore = nil
             query = nil
             rewrittenQuery = nil
             retrieval = nil
             self.results = results
             payload = nil
         } else {
+            answer = nil
+            sources = []
+            quotes = []
+            isInsufficientContext = false
+            bestScore = nil
             query = nil
             rewrittenQuery = nil
             retrieval = nil
@@ -200,10 +235,100 @@ struct RAGSearchResponse: Codable {
     }
 
     enum CodingKeys: String, CodingKey {
+        case answer
+        case sources
+        case quotes
+        case isInsufficientContext = "is_insufficient_context"
+        case bestScore = "best_score"
         case query
         case rewrittenQuery = "rewritten_query"
         case retrieval
         case results
+    }
+
+    var hasGrounding: Bool {
+        isInsufficientContext || (!sources.isEmpty && !quotes.isEmpty)
+    }
+
+    var groundingValidationIssues: [String] {
+        guard !isInsufficientContext else { return [] }
+
+        var issues: [String] = []
+        var chunksByID: [String: RAGSearchResult] = [:]
+        var duplicateChunkIDs: Set<String> = []
+        for result in results {
+            let chunkID = result.chunkID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if chunkID.isEmpty {
+                issues.append("Retrieved chunk is missing chunk_id")
+                continue
+            }
+            if chunksByID[chunkID] != nil {
+                duplicateChunkIDs.insert(chunkID)
+                continue
+            }
+            chunksByID[chunkID] = result
+        }
+        if !duplicateChunkIDs.isEmpty {
+            let joined = duplicateChunkIDs.sorted().joined(separator: ", ")
+            issues.append("Duplicate retrieved chunk_id values: \(joined)")
+        }
+
+        if sources.isEmpty {
+            issues.append("Missing grounded sources")
+        }
+        if quotes.isEmpty {
+            issues.append("Missing grounded quotes")
+        }
+
+        for source in sources where chunksByID[source.chunkID] == nil {
+            issues.append("Unknown source chunk_id: \(source.chunkID)")
+        }
+
+        for quote in quotes {
+            guard let chunk = chunksByID[quote.chunkID] else {
+                issues.append("Unknown quote chunk_id: \(quote.chunkID)")
+                continue
+            }
+            if !chunk.text.contains(quote.text) {
+                issues.append("Quote is not a substring of chunk \(quote.chunkID)")
+            }
+        }
+
+        return issues
+    }
+}
+
+struct RAGGroundedSource: Codable, Identifiable {
+    let source: String
+    let section: String
+    let chunkID: String
+
+    var id: String { chunkID }
+
+    enum CodingKeys: String, CodingKey {
+        case source
+        case section
+        case chunkID = "chunk_id"
+    }
+}
+
+struct RAGGroundedQuote: Codable, Identifiable {
+    let chunkID: String
+    let text: String
+
+    var id: String { "\(chunkID)|\(text)" }
+
+    enum CodingKeys: String, CodingKey {
+        case chunkID = "chunk_id"
+        case text
+    }
+}
+
+struct RAGGroundedAnswerPayload: Codable {
+    let answer: String
+
+    enum CodingKeys: String, CodingKey {
+        case answer
     }
 }
 
@@ -466,7 +591,6 @@ extension RawJSONValue {
     func decodeArray<T: Decodable>(_ type: T.Type) -> T? {
         guard let data = try? jsonData() else { return nil }
         let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try? decoder.decode(T.self, from: data)
     }
 }
