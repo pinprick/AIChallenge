@@ -132,6 +132,10 @@ struct AppSettings {
         static let ragTopKBeforeFilter = "app_rag_top_k_before_filter"
         static let ragTopKAfterFilter = "app_rag_top_k_after_filter"
         static let ragSimilarityThreshold = "app_rag_similarity_threshold"
+        static let ragFixedBuildChunkSize = "app_rag_fixed_build_chunk_size"
+        static let ragFixedBuildOverlap = "app_rag_fixed_build_overlap"
+        static let ragStructuredBuildChunkSize = "app_rag_structured_build_chunk_size"
+        static let ragStructuredBuildOverlap = "app_rag_structured_build_overlap"
     }
 
     // MARK: - Output format
@@ -516,6 +520,54 @@ struct AppSettings {
 
     static func setRAGSimilarityThreshold(_ value: Double) {
         defaults.set(value.clamped(to: 0...1), forKey: Keys.ragSimilarityThreshold)
+    }
+
+    static func ragFixedBuildChunkSize() -> Int {
+        let value = defaults.integer(forKey: Keys.ragFixedBuildChunkSize)
+        if defaults.object(forKey: Keys.ragFixedBuildChunkSize) == nil {
+            return 800
+        }
+        return max(64, min(20_000, value))
+    }
+
+    static func setRAGFixedBuildChunkSize(_ value: Int) {
+        defaults.set(max(64, min(20_000, value)), forKey: Keys.ragFixedBuildChunkSize)
+    }
+
+    static func ragFixedBuildOverlap() -> Int {
+        let value = defaults.integer(forKey: Keys.ragFixedBuildOverlap)
+        if defaults.object(forKey: Keys.ragFixedBuildOverlap) == nil {
+            return 120
+        }
+        return max(0, min(5_000, value))
+    }
+
+    static func setRAGFixedBuildOverlap(_ value: Int) {
+        defaults.set(max(0, min(5_000, value)), forKey: Keys.ragFixedBuildOverlap)
+    }
+
+    static func ragStructuredBuildChunkSize() -> Int {
+        let value = defaults.integer(forKey: Keys.ragStructuredBuildChunkSize)
+        if defaults.object(forKey: Keys.ragStructuredBuildChunkSize) == nil {
+            return 1_600
+        }
+        return max(64, min(20_000, value))
+    }
+
+    static func setRAGStructuredBuildChunkSize(_ value: Int) {
+        defaults.set(max(64, min(20_000, value)), forKey: Keys.ragStructuredBuildChunkSize)
+    }
+
+    static func ragStructuredBuildOverlap() -> Int {
+        let value = defaults.integer(forKey: Keys.ragStructuredBuildOverlap)
+        if defaults.object(forKey: Keys.ragStructuredBuildOverlap) == nil {
+            return 120
+        }
+        return max(0, min(5_000, value))
+    }
+
+    static func setRAGStructuredBuildOverlap(_ value: Int) {
+        defaults.set(max(0, min(5_000, value)), forKey: Keys.ragStructuredBuildOverlap)
     }
 }
 

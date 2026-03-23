@@ -2,7 +2,7 @@ import Foundation
 
 protocol RAGServicing: Sendable {
     func health() async throws -> RAGHealthResponse
-    func buildIndex(strategy: RAGStrategy) async throws -> RAGBuildIndexResponse
+    func buildIndex(strategy: RAGStrategy, chunkSize: Int?, overlap: Int?) async throws -> RAGBuildIndexResponse
     func compare() async throws -> RAGCompareResponse
     func search(request: RAGSearchRequest) async throws -> RAGSearchResponse
     func compareRetrievalModes(request: CompareRetrievalRequest) async throws -> CompareRetrievalResponse?
@@ -70,8 +70,16 @@ final class RAGService: RAGServicing, @unchecked Sendable {
         try await sendWithoutBody(path: "health", method: "GET")
     }
 
-    func buildIndex(strategy: RAGStrategy) async throws -> RAGBuildIndexResponse {
-        try await send(path: "build-index", method: "POST", body: RAGBuildIndexRequest(strategy: strategy))
+    func buildIndex(strategy: RAGStrategy, chunkSize: Int?, overlap: Int?) async throws -> RAGBuildIndexResponse {
+        try await send(
+            path: "build-index",
+            method: "POST",
+            body: RAGBuildIndexRequest(
+                strategy: strategy,
+                chunkSize: chunkSize,
+                overlap: overlap
+            )
+        )
     }
 
     func compare() async throws -> RAGCompareResponse {
@@ -88,7 +96,7 @@ final class RAGService: RAGServicing, @unchecked Sendable {
         let normalizedRequest = RAGSearchRequest(
             query: trimmed,
             topK: clampedTopK,
-            strategy: .fixed,
+            strategy: request.strategy,
             useQueryRewrite: request.useQueryRewrite,
             useRelevanceFilter: request.useRelevanceFilter,
             topKBeforeFilter: request.topKBeforeFilter.map { min(max($0, 1), 100) },

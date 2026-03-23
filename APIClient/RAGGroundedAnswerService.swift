@@ -135,6 +135,8 @@ struct RAGGroundedAnswerService {
             Source: \(result.source)
             Section: \(result.section.isEmpty ? "—" : result.section)
             Score: \(String(format: "%.4f", result.score))
+            Matched child chunk: \(result.matchedChunkID ?? result.chunkID)
+            Expansion mode: \(result.expansionMode ?? "matched_chunk")
             Text:
             \(result.text)
             """

@@ -59,6 +59,10 @@ struct SettingsView: View {
     @State private var ragBaseURL: String = ""
     @State private var ragDefaultTopK: Int = 5
     @State private var ragDefaultStrategy: RAGDefaultStrategyOption = .auto
+    @State private var ragFixedBuildChunkSize: Int = 800
+    @State private var ragFixedBuildOverlap: Int = 120
+    @State private var ragStructuredBuildChunkSize: Int = 1_600
+    @State private var ragStructuredBuildOverlap: Int = 120
     @StateObject private var mcpViewModel = MCPOrchestratorViewModel.shared
 
     private let keychain: KeychainManaging = KeychainManager()
@@ -321,6 +325,15 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.menu)
 
+                Stepper("Fixed chunk size: \(ragFixedBuildChunkSize)", value: $ragFixedBuildChunkSize, in: 64...20_000, step: 32)
+                Stepper("Fixed overlap: \(ragFixedBuildOverlap)", value: $ragFixedBuildOverlap, in: 0...5_000, step: 8)
+                Stepper("Structured chunk size: \(ragStructuredBuildChunkSize)", value: $ragStructuredBuildChunkSize, in: 64...20_000, step: 32)
+                Stepper("Structured overlap: \(ragStructuredBuildOverlap)", value: $ragStructuredBuildOverlap, in: 0...5_000, step: 8)
+
+                Text("These defaults are used by RAG Debug Tools when building fixed or structured indexes.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
                 NavigationLink("RAG Debug Tools") {
                     RAGDebugView()
                 }
@@ -398,6 +411,18 @@ struct SettingsView: View {
         .onChange(of: ragDefaultStrategy) { newValue in
             AppSettings.setRAGDefaultStrategy(newValue.strategy)
         }
+        .onChange(of: ragFixedBuildChunkSize) { newValue in
+            AppSettings.setRAGFixedBuildChunkSize(newValue)
+        }
+        .onChange(of: ragFixedBuildOverlap) { newValue in
+            AppSettings.setRAGFixedBuildOverlap(newValue)
+        }
+        .onChange(of: ragStructuredBuildChunkSize) { newValue in
+            AppSettings.setRAGStructuredBuildChunkSize(newValue)
+        }
+        .onChange(of: ragStructuredBuildOverlap) { newValue in
+            AppSettings.setRAGStructuredBuildOverlap(newValue)
+        }
     }
 
     private var selectedModel: OpenAIModel {
@@ -474,6 +499,10 @@ struct SettingsView: View {
         contextWindowSize = AppSettings.contextWindowSize()
         ragBaseURL = AppSettings.ragBaseURL()
         ragDefaultTopK = AppSettings.ragDefaultTopK()
+        ragFixedBuildChunkSize = AppSettings.ragFixedBuildChunkSize()
+        ragFixedBuildOverlap = AppSettings.ragFixedBuildOverlap()
+        ragStructuredBuildChunkSize = AppSettings.ragStructuredBuildChunkSize()
+        ragStructuredBuildOverlap = AppSettings.ragStructuredBuildOverlap()
         ragDefaultStrategy = {
             switch AppSettings.ragDefaultStrategy() {
             case .fixed:

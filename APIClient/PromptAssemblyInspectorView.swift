@@ -31,6 +31,8 @@ struct PromptAssemblyInspectorView: View {
                     row("Threshold", ragDebugSnapshot.retrieval?.similarityThreshold.map { String(format: "%.2f", $0) } ?? "—")
                     row("Retrieved before", ragDebugSnapshot.retrieval?.retrievedCountBeforeFilter.map(String.init) ?? "—")
                     row("Retrieved after", ragDebugSnapshot.retrieval?.retrievedCountAfterFilter.map(String.init) ?? "—")
+                    row("Best score", ragDebugSnapshot.retrieval?.bestScore.map { String(format: "%.4f", $0) } ?? "—")
+                    row("Insufficient threshold", ragDebugSnapshot.retrieval?.insufficiencyThreshold.map { String(format: "%.2f", $0) } ?? "—")
                     row("Insufficient context", ragDebugSnapshot.isInsufficientContext ? "Yes" : "No")
                 }
 
@@ -73,6 +75,33 @@ struct PromptAssemblyInspectorView: View {
                         ForEach(ragDebugSnapshot.groundingValidationIssues, id: \.self) { issue in
                             Text(issue)
                                 .foregroundStyle(.red)
+                        }
+                    }
+                }
+
+                if !ragDebugSnapshot.results.isEmpty {
+                    Section("RAG Results") {
+                        ForEach(ragDebugSnapshot.results) { result in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(result.title.isEmpty ? result.source : result.title)
+                                    .font(.headline)
+                                Text("\(result.section.isEmpty ? "—" : result.section) • \(String(format: "%.4f", result.score))")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                if result.strategy == .structured {
+                                    Text("matched \(result.matchedChunkID ?? result.chunkID) • \(result.expansionMode ?? "matched_chunk")")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                    Text("root \(result.rootDocumentID ?? "—") • parent \(result.parentID ?? "—")")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Text(result.text)
+                                    .lineLimit(6)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.vertical, 4)
                         }
                     }
                 }

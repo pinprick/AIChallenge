@@ -39,6 +39,14 @@ struct RAGHealthResponse: Codable {
 
 struct RAGBuildIndexRequest: Codable {
     let strategy: RAGStrategy
+    let chunkSize: Int?
+    let overlap: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case strategy
+        case chunkSize = "chunk_size"
+        case overlap
+    }
 }
 
 struct RAGBuildIndexResponse: Codable {
@@ -340,6 +348,8 @@ struct RetrievalDebugInfo: Codable {
     let rewriteEnabled: Bool?
     let retrievedCountBeforeFilter: Int?
     let retrievedCountAfterFilter: Int?
+    let insufficiencyThreshold: Double?
+    let bestScore: Double?
     let payload: [String: RawJSONValue]
 
     init(payload: [String: RawJSONValue]) {
@@ -353,6 +363,8 @@ struct RetrievalDebugInfo: Codable {
             ?? payload["use_query_rewrite"]?.boolCoercedValue
         retrievedCountBeforeFilter = payload["retrieved_count_before_filter"]?.intValue
         retrievedCountAfterFilter = payload["retrieved_count_after_filter"]?.intValue
+        insufficiencyThreshold = payload["insufficiency_threshold"]?.doubleValue
+        bestScore = payload["best_score"]?.doubleValue
     }
 
     init(from decoder: Decoder) throws {
@@ -511,6 +523,13 @@ struct RAGSearchResult: Codable, Identifiable {
     let section: String
     let chunkID: String
     let strategy: RAGStrategy
+    let rootDocumentID: String?
+    let parentID: String?
+    let nodeID: String?
+    let nodeKind: String?
+    let matchedChunkID: String?
+    let matchedChunkText: String?
+    let expansionMode: String?
 
     var id: String {
         chunkID.isEmpty ? "\(source)|\(title)|\(section)|\(score)" : chunkID
@@ -524,6 +543,13 @@ struct RAGSearchResult: Codable, Identifiable {
         case section
         case chunkID = "chunk_id"
         case strategy
+        case rootDocumentID = "root_document_id"
+        case parentID = "parent_id"
+        case nodeID = "node_id"
+        case nodeKind = "node_kind"
+        case matchedChunkID = "matched_chunk_id"
+        case matchedChunkText = "matched_chunk_text"
+        case expansionMode = "expansion_mode"
     }
 
     init(
@@ -533,7 +559,14 @@ struct RAGSearchResult: Codable, Identifiable {
         title: String,
         section: String,
         chunkID: String,
-        strategy: RAGStrategy
+        strategy: RAGStrategy,
+        rootDocumentID: String? = nil,
+        parentID: String? = nil,
+        nodeID: String? = nil,
+        nodeKind: String? = nil,
+        matchedChunkID: String? = nil,
+        matchedChunkText: String? = nil,
+        expansionMode: String? = nil
     ) {
         self.text = text
         self.score = score
@@ -542,6 +575,13 @@ struct RAGSearchResult: Codable, Identifiable {
         self.section = section
         self.chunkID = chunkID
         self.strategy = strategy
+        self.rootDocumentID = rootDocumentID
+        self.parentID = parentID
+        self.nodeID = nodeID
+        self.nodeKind = nodeKind
+        self.matchedChunkID = matchedChunkID
+        self.matchedChunkText = matchedChunkText
+        self.expansionMode = expansionMode
     }
 
     init(from decoder: Decoder) throws {
@@ -553,6 +593,13 @@ struct RAGSearchResult: Codable, Identifiable {
         section = try container.decodeIfPresent(String.self, forKey: .section) ?? ""
         chunkID = try container.decodeIfPresent(String.self, forKey: .chunkID) ?? ""
         strategy = try container.decodeIfPresent(RAGStrategy.self, forKey: .strategy) ?? .fixed
+        rootDocumentID = try container.decodeIfPresent(String.self, forKey: .rootDocumentID)
+        parentID = try container.decodeIfPresent(String.self, forKey: .parentID)
+        nodeID = try container.decodeIfPresent(String.self, forKey: .nodeID)
+        nodeKind = try container.decodeIfPresent(String.self, forKey: .nodeKind)
+        matchedChunkID = try container.decodeIfPresent(String.self, forKey: .matchedChunkID)
+        matchedChunkText = try container.decodeIfPresent(String.self, forKey: .matchedChunkText)
+        expansionMode = try container.decodeIfPresent(String.self, forKey: .expansionMode)
     }
 }
 

@@ -21,6 +21,11 @@ enum RAGContextFormatter {
             Section: \(fallback(result.section))
             Strategy: \(result.strategy.rawValue)
             Relevance score: \(String(format: "%.4f", result.score))
+            Node kind: \(fallback(result.nodeKind ?? ""))
+            Root document: \(fallback(result.rootDocumentID ?? ""))
+            Parent node: \(fallback(result.parentID ?? ""))
+            Matched child chunk: \(fallback(result.matchedChunkID ?? result.chunkID))
+            Expansion mode: \(fallback(result.expansionMode ?? ""))
             Content:
             \(text)
             """

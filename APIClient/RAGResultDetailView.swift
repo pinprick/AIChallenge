@@ -14,7 +14,27 @@ struct RAGResultDetailView: View {
                 metadataRow("Score", value: String(format: "%.4f", result.score))
             }
 
-            Section("Content") {
+            if result.strategy == .structured {
+                Section("Hierarchy") {
+                    metadataRow("Node kind", value: result.nodeKind ?? "")
+                    metadataRow("Root document", value: result.rootDocumentID ?? "")
+                    metadataRow("Parent node", value: result.parentID ?? "")
+                    metadataRow("Node ID", value: result.nodeID ?? "")
+                    metadataRow("Matched child", value: result.matchedChunkID ?? result.chunkID)
+                    metadataRow("Expansion", value: result.expansionMode ?? "")
+                }
+
+                if let matchedChunkText = result.matchedChunkText,
+                   !matchedChunkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section("Matched Child Chunk") {
+                        Text(matchedChunkText)
+                            .textSelection(.enabled)
+                            .font(.body)
+                    }
+                }
+            }
+
+            Section(result.strategy == .structured ? "Expanded Context" : "Content") {
                 Text(result.text)
                     .textSelection(.enabled)
                     .font(.body)

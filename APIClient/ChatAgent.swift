@@ -1746,6 +1746,7 @@ final class ChatAgent {
                 rewriteErrorDescription: rewriteResolution.rewriteErrorDescription,
                 retrieval: response.retrieval,
                 resultCount: response.results.count,
+                results: response.results,
                 answer: grounded.answer,
                 sources: grounded.sources,
                 quotes: grounded.quotes,
@@ -1786,7 +1787,8 @@ final class ChatAgent {
                 rewriteFailed: rewriteResolution.rewriteFailed,
                 rewriteErrorDescription: rewriteResolution.rewriteErrorDescription,
                 retrieval: nil,
-                resultCount: 0
+                resultCount: 0,
+                results: []
             )
             return (nil, snapshot)
         }

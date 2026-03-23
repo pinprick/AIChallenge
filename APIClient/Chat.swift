@@ -88,6 +88,7 @@ struct ChatRAGDebugSnapshot: Codable {
     var rewriteErrorDescription: String?
     var retrieval: RetrievalDebugInfo?
     var resultCount: Int
+    var results: [RAGSearchResult]
     var answer: String?
     var sources: [RAGGroundedSource]
     var quotes: [RAGGroundedQuote]
@@ -104,6 +105,7 @@ struct ChatRAGDebugSnapshot: Codable {
         rewriteErrorDescription: String? = nil,
         retrieval: RetrievalDebugInfo? = nil,
         resultCount: Int = 0,
+        results: [RAGSearchResult] = [],
         answer: String? = nil,
         sources: [RAGGroundedSource] = [],
         quotes: [RAGGroundedQuote] = [],
@@ -119,6 +121,7 @@ struct ChatRAGDebugSnapshot: Codable {
         self.rewriteErrorDescription = rewriteErrorDescription
         self.retrieval = retrieval
         self.resultCount = resultCount
+        self.results = results
         self.answer = answer
         self.sources = sources
         self.quotes = quotes
@@ -136,6 +139,7 @@ struct ChatRAGDebugSnapshot: Codable {
         case rewriteErrorDescription
         case retrieval
         case resultCount
+        case results
         case answer
         case sources
         case quotes
@@ -154,6 +158,7 @@ struct ChatRAGDebugSnapshot: Codable {
         rewriteErrorDescription = try container.decodeIfPresent(String.self, forKey: .rewriteErrorDescription)
         retrieval = try container.decodeIfPresent(RetrievalDebugInfo.self, forKey: .retrieval)
         resultCount = try container.decodeIfPresent(Int.self, forKey: .resultCount) ?? 0
+        results = try container.decodeIfPresent([RAGSearchResult].self, forKey: .results) ?? []
         answer = try container.decodeIfPresent(String.self, forKey: .answer)
         sources = try container.decodeIfPresent([RAGGroundedSource].self, forKey: .sources) ?? []
         quotes = try container.decodeIfPresent([RAGGroundedQuote].self, forKey: .quotes) ?? []

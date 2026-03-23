@@ -64,6 +64,10 @@ final class RAGDebugViewModel: ObservableObject {
 
     @Published var buildStatus: SectionStatus = .idle
     @Published var buildStrategy: RAGStrategy = .fixed
+    @Published var fixedBuildChunkSize: Int = AppSettings.ragFixedBuildChunkSize()
+    @Published var fixedBuildOverlap: Int = AppSettings.ragFixedBuildOverlap()
+    @Published var structuredBuildChunkSize: Int = AppSettings.ragStructuredBuildChunkSize()
+    @Published var structuredBuildOverlap: Int = AppSettings.ragStructuredBuildOverlap()
     @Published var buildResponse: RAGBuildIndexResponse?
     @Published var buildError: String?
 
@@ -134,6 +138,47 @@ final class RAGDebugViewModel: ObservableObject {
         AppSettings.setRAGSimilarityThreshold(similarityThreshold)
     }
 
+    func persistBuildSettings() {
+        AppSettings.setRAGFixedBuildChunkSize(fixedBuildChunkSize)
+        AppSettings.setRAGFixedBuildOverlap(fixedBuildOverlap)
+        AppSettings.setRAGStructuredBuildChunkSize(structuredBuildChunkSize)
+        AppSettings.setRAGStructuredBuildOverlap(structuredBuildOverlap)
+    }
+
+    var currentBuildChunkSize: Int {
+        buildStrategy == .fixed ? fixedBuildChunkSize : structuredBuildChunkSize
+    }
+
+    var currentBuildOverlap: Int {
+        buildStrategy == .fixed ? fixedBuildOverlap : structuredBuildOverlap
+    }
+
+    var buildChunkSizeBinding: Binding<Int> {
+        Binding(
+            get: { self.currentBuildChunkSize },
+            set: { newValue in
+                if self.buildStrategy == .fixed {
+                    self.fixedBuildChunkSize = newValue
+                } else {
+                    self.structuredBuildChunkSize = newValue
+                }
+            }
+        )
+    }
+
+    var buildOverlapBinding: Binding<Int> {
+        Binding(
+            get: { self.currentBuildOverlap },
+            set: { newValue in
+                if self.buildStrategy == .fixed {
+                    self.fixedBuildOverlap = newValue
+                } else {
+                    self.structuredBuildOverlap = newValue
+                }
+            }
+        )
+    }
+
     func checkHealth() async {
         healthStatus = .loading
         healthError = nil
@@ -150,7 +195,12 @@ final class RAGDebugViewModel: ObservableObject {
         buildStatus = .loading
         buildError = nil
         do {
-            buildResponse = try await service.buildIndex(strategy: buildStrategy)
+            persistBuildSettings()
+            buildResponse = try await service.buildIndex(
+                strategy: buildStrategy,
+                chunkSize: currentBuildChunkSize,
+                overlap: currentBuildOverlap
+            )
             buildStatus = .success
         } catch {
             buildError = userMessage(for: error)
@@ -190,6 +240,7 @@ final class RAGDebugViewModel: ObservableObject {
                 rewriteErrorDescription: resolution.rewriteErrorDescription,
                 retrieval: response.retrieval,
                 resultCount: response.results.count,
+                results: response.results,
                 answer: grounded.answer,
                 sources: grounded.sources,
                 quotes: grounded.quotes,
@@ -209,7 +260,8 @@ final class RAGDebugViewModel: ObservableObject {
                 rewriteFailed: resolution.rewriteFailed,
                 rewriteErrorDescription: resolution.rewriteErrorDescription,
                 retrieval: nil,
-                resultCount: 0
+                resultCount: 0,
+                results: []
             )
             searchResults = []
             searchError = userMessage(for: error)
@@ -501,6 +553,30 @@ struct RAGDebugView: View {
             }
             .pickerStyle(.segmented)
 
+            Stepper(
+                viewModel.buildStrategy == .fixed
+                ? "Chunk size: \(viewModel.fixedBuildChunkSize)"
+                : "Section/chunk size: \(viewModel.structuredBuildChunkSize)",
+                value: viewModel.buildChunkSizeBinding,
+                in: 64...20_000,
+                step: 32
+            )
+
+            Stepper(
+                "Overlap: \(viewModel.currentBuildOverlap)",
+                value: viewModel.buildOverlapBinding,
+                in: 0...5_000,
+                step: 8
+            )
+
+            Text(
+                viewModel.buildStrategy == .fixed
+                ? "Fixed uses flat chunking with the selected chunk size and overlap."
+                : "Structured uses the selected section/chunk size for child chunking and the selected overlap for neighboring child chunks."
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+
             actionButton(
                 title: "Build Index",
                 isLoading: viewModel.buildStatus == .loading
@@ -520,7 +596,9 @@ struct RAGDebugView: View {
                     title: "Last Build",
                     subtitle: [
                         response.status.map { "Status: \($0)" },
-                        response.strategy.map { "Strategy: \($0)" }
+                        response.strategy.map { "Strategy: \($0)" },
+                        "Chunk size: \(viewModel.currentBuildChunkSize)",
+                        "Overlap: \(viewModel.currentBuildOverlap)"
                     ].compactMap { $0 },
                     stats: response.stats
                 )
@@ -822,6 +900,28 @@ struct RAGDebugView: View {
             Text("\(nonEmpty(result.source)) • \(result.strategy.title)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            if result.strategy == .structured {
+                Text(
+                    "matched \(nonEmpty(result.matchedChunkID ?? result.chunkID)) • \(nonEmpty(result.expansionMode ?? "matched_chunk"))"
+                )
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+
+                if let rootDocumentID = result.rootDocumentID,
+                   !rootDocumentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("root \(rootDocumentID)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                if let parentID = result.parentID,
+                   !parentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("parent \(parentID)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
 
             Text(result.text)
                 .font(.footnote)
