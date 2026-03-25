@@ -105,13 +105,13 @@ struct PromptSnapshotBuilder {
         struct RawRequest: Encodable {
             let model: String
             let instructions: String?
-            let input: [OpenAIClient.APIInputMessage]
+            let input: [LLMRequestMessage]
         }
 
         let raw = RawRequest(
             model: model,
             instructions: instructions,
-            input: OpenAIClient.makeAPIInputMessages(from: messages)
+            input: LLMRequestSerializer.messages(from: messages)
         )
 
         let encoder = JSONEncoder()

@@ -34,7 +34,9 @@ struct SettingsView: View {
     @State private var apiKey: String = ""
     @State private var savedKeyMasked: String? = nil
     @State private var saveSuccessMessage: String? = nil
-    @AppStorage(AISettingsKeys.model) private var selectedModelRaw: String = OpenAIModel.gpt52.rawValue
+    @State private var selectedModelRaw: String = OpenAIModel.gpt52.rawValue
+    @State private var providerKind: LLMProviderKind = .openAI
+    @State private var customBaseURL: String = ""
 
     // LLM output control
     @State private var outputFormat: AppSettings.OutputFormat = .plainText
@@ -69,7 +71,26 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section(header: Text("OpenAI API Key")) {
+            Section(header: Text("LLM Provider")) {
+                Picker("Provider", selection: $providerKind) {
+                    ForEach(LLMProviderKind.allCases) { provider in
+                        Text(provider.title).tag(provider)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if providerKind == .localHTTP {
+                    TextField("Base URL", text: $customBaseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Text("Use either a host URL or an exact endpoint, for example: http://localhost:11434, http://localhost:11434/api/generate, or https://llm.example.com/v1/chat/completions.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Section(header: Text("API Key")) {
                 if let masked = savedKeyMasked {
                     HStack {
                         Text("Saved key:")
@@ -84,7 +105,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                TextField("Enter API Key", text: $apiKey)
+                TextField(providerKind == .openAI ? "Enter OpenAI API Key" : "Optional bearer token", text: $apiKey)
                     .textContentType(.password)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
@@ -145,14 +166,20 @@ struct SettingsView: View {
             }
 
             Section(header: Text("Model")) {
-                Picker("OpenAI model", selection: $selectedModelRaw) {
-                    ForEach(OpenAIModel.allCases) { model in
-                        Text(model.displayName).tag(model.rawValue)
+                if providerKind == .openAI {
+                    Picker("OpenAI model", selection: $selectedModelRaw) {
+                        ForEach(OpenAIModel.allCases) { model in
+                            Text(model.displayName).tag(model.rawValue)
+                        }
                     }
+                    .pickerStyle(.menu)
+                } else {
+                    TextField("Model name", text: $selectedModelRaw)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 }
-                .pickerStyle(.menu)
 
-                Text("Selected: \(selectedModel.displayName) (\(selectedModel.rawValue))")
+                Text(modelDescriptionText)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -341,12 +368,23 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .onAppear {
-            if OpenAIModel(rawValue: selectedModelRaw) == nil {
-                selectedModelRaw = OpenAIModel.gpt52.rawValue
-            }
             loadExistingKey()
             loadSettings()
             mcpViewModel.load()
+        }
+        .onChange(of: providerKind) { newValue in
+            AppSettings.setLLMProviderKind(newValue)
+            selectedModelRaw = AppSettings.model(for: newValue)
+            if newValue == .openAI, OpenAIModel(rawValue: selectedModelRaw) == nil {
+                selectedModelRaw = OpenAIModel.gpt52.rawValue
+                AppSettings.setLLMModel(selectedModelRaw, for: .openAI)
+            }
+        }
+        .onChange(of: customBaseURL) { newValue in
+            AppSettings.setCustomLLMBaseURLString(newValue)
+        }
+        .onChange(of: selectedModelRaw) { newValue in
+            AppSettings.setLLMModel(newValue, for: providerKind)
         }
         .onChange(of: outputFormat) { newValue in
             AppSettings.setOutputFormat(newValue)
@@ -429,6 +467,14 @@ struct SettingsView: View {
         OpenAIModel(rawValue: selectedModelRaw) ?? .gpt52
     }
 
+    private var modelDescriptionText: String {
+        if providerKind == .openAI {
+            return "Selected: \(selectedModel.displayName) (\(selectedModel.rawValue))"
+        }
+        let trimmed = selectedModelRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Enter the model identifier exposed by your HTTP backend." : "Selected model: \(trimmed)"
+    }
+
     private var helpTextForFormat: String {
         switch outputFormat {
         case .plainText:
@@ -464,6 +510,10 @@ struct SettingsView: View {
     // MARK: - LLM settings
 
     private func loadSettings() {
+        providerKind = AppSettings.llmProviderKind()
+        selectedModelRaw = AppSettings.model(for: providerKind)
+        customBaseURL = AppSettings.customLLMBaseURLString()
+
         // Format
         outputFormat = AppSettings.outputFormat()
 

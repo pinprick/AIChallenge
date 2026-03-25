@@ -2,7 +2,7 @@ import Foundation
 
 struct AgentResponse {
     let fullText: String
-    let usageTokens: OpenAIResponse.Usage
+    let usageTokens: LLMUsage
     let modelId: String
     let turn: TurnRecord
 }
@@ -17,7 +17,7 @@ final class ChatAgent {
     private var state = AgentState()
 
     private let store: any ChatStoreProtocol
-    private let client: OpenAIClient
+    private let client: any LLMClient
     private let apiKeyProvider: () -> String?
     private let projectStore: any ProjectStoreProtocol
     private let userMemoryStore: any UserMemoryStoreProtocol
@@ -59,7 +59,7 @@ final class ChatAgent {
     init(
         chat: Chat,
         store: any ChatStoreProtocol,
-        client: OpenAIClient,
+        client: any LLMClient,
         projectStore: any ProjectStoreProtocol = LocalProjectStore.shared,
         userMemoryStore: any UserMemoryStoreProtocol = LocalUserMemoryStore.shared,
         apiKeyProvider: @escaping () -> String?,
@@ -97,15 +97,16 @@ final class ChatAgent {
             throw OpenAIClientError.requestFailed
         }
 
-        let selectedModel = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
-        let modelName = selectedModel.rawValue
+        let modelName = AppSettings.activeLLMModel()
         let effectiveOverflowHandling = overflowHandling ?? appOverflowHandlingSetting()
         let strategyKind = strategyOverride ?? AppSettings.contextStrategyKind()
         let windowSize = max(6, min(30, windowSizeOverride ?? AppSettings.contextWindowSize()))
         let strategy = ContextStrategyFactory.make(kind: strategyKind)
 
         let mode = tokenCountModeFromSettings()
-        let counter: any TokenCounter = mode == .remotePreflight ? remoteTokenCounter : localTokenCounter
+        let counter: any TokenCounter = mode == .remotePreflight && client.capabilities.supportsRemoteTokenCounting
+            ? remoteTokenCounter
+            : localTokenCounter
         let verboseEnabled = AppSettings.verboseLogging()
         let invariantEnforcementMode = AppSettings.invariantEnforcementMode()
 
@@ -123,12 +124,13 @@ final class ChatAgent {
 
         var workingChat = chat
         workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
-        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !apiKey.isEmpty else {
+        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if client.capabilities.requiresAPIKey,
+           (apiKey?.isEmpty ?? true) {
             throw OpenAIClientError.missingAPIKey
         }
 
-        let ragPayload = await retrieveKnowledgeBaseContext(for: trimmed, apiKey: apiKey, modelName: modelName)
+        let ragPayload = await retrieveKnowledgeBaseContext(for: trimmed, apiKey: apiKey ?? "", modelName: modelName)
         let knowledgeBaseContext = ragPayload.context
         workingChat.lastRAGContext = ragPayload.context
         workingChat.lastRAGDebugSnapshot = ragPayload.debugSnapshot
@@ -191,15 +193,15 @@ final class ChatAgent {
             counter: preflightCounter,
             modelName: modelName,
             userInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: [userMessage])),
+                input: .conversation([userMessage]),
                 instructions: nil
             ),
             historyInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: historyMessagesForMetrics)),
+                input: .conversation(historyMessagesForMetrics),
                 instructions: nil
             ),
             fullInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: requestMessagesForSend)),
+                input: .conversation(requestMessagesForSend),
                 instructions: options.instructions
             ),
             modelContextLimit: contextLimit
@@ -320,7 +322,7 @@ final class ChatAgent {
 
             return AgentResponse(
                 fullText: assistantVisibleText,
-                usageTokens: OpenAIResponse.Usage(inputTokens: 0, outputTokens: 0),
+                usageTokens: LLMUsage(inputTokens: 0, outputTokens: 0),
                 modelId: modelName,
                 turn: turn
             )
@@ -330,7 +332,7 @@ final class ChatAgent {
 
         do {
             var executionOutcome: ToolLoopOutcome
-            if conversationMode == .simpleChat {
+            if conversationMode == .simpleChat || !client.capabilities.supportsToolCalling {
                 let plainResponse = try await client.sendConversation(
                     messages: requestMessagesForSend,
                     apiKey: apiKey,
@@ -344,7 +346,7 @@ final class ChatAgent {
             } else {
                 executionOutcome = try await executeModelLoop(
                     messages: requestMessagesForSend,
-                    apiKey: apiKey,
+                    apiKey: apiKey ?? "",
                     modelName: modelName,
                     options: options,
                     userText: trimmed
@@ -688,7 +690,7 @@ final class ChatAgent {
             throw OpenAIClientError.missingAPIKey
         }
 
-        let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
+        let model = AppSettings.activeLLMModel()
         let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
         let keepLastN = AppSettings.keepLastN()
         let chunkSize = AppSettings.summarizeChunkSize()
@@ -699,7 +701,7 @@ final class ChatAgent {
             chat: chat,
             pendingUserMessage: pending,
             mode: .fullHistory,
-            model: model.rawValue,
+            model: model,
             instructions: options.instructions,
             keepLastN: keepLastN,
             chunkSize: chunkSize,
@@ -709,7 +711,7 @@ final class ChatAgent {
             chat: chat,
             pendingUserMessage: pending,
             mode: .compressed,
-            model: model.rawValue,
+            model: model,
             instructions: options.instructions,
             keepLastN: keepLastN,
             chunkSize: chunkSize,
@@ -744,7 +746,7 @@ final class ChatAgent {
                 let response = try await client.sendConversation(
                     messages: payload.messages,
                     apiKey: apiKey,
-                    model: model.rawValue,
+                    model: model,
                     options: options
                 )
                 let ended = DispatchTime.now().uptimeNanoseconds
@@ -789,7 +791,7 @@ final class ChatAgent {
                 comparisonRunID: runID,
                 chatId: chat.id,
                 mode: result.mode,
-                model: model.rawValue,
+                model: model,
                 promptText: promptText,
                 responseText: result.responseText,
                 inputTokens: result.inputTokens,
@@ -819,7 +821,7 @@ final class ChatAgent {
             throw OpenAIClientError.requestFailed
         }
 
-        let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
+        let model = AppSettings.activeLLMModel()
         let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
         let keepLastN = AppSettings.keepLastN()
         let chunkSize = AppSettings.summarizeChunkSize()
@@ -829,7 +831,7 @@ final class ChatAgent {
             chat: chat,
             pendingUserMessage: pending,
             mode: .fullHistory,
-            model: model.rawValue,
+            model: model,
             instructions: options.instructions,
             keepLastN: keepLastN,
             chunkSize: chunkSize,
@@ -840,7 +842,7 @@ final class ChatAgent {
             chat: chat,
             pendingUserMessage: pending,
             mode: .compressed,
-            model: model.rawValue,
+            model: model,
             instructions: options.instructions,
             keepLastN: keepLastN,
             chunkSize: chunkSize,
@@ -989,7 +991,7 @@ final class ChatAgent {
             var errors: [String] = []
             var step10: String?
             var step12: String?
-            let model = OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52
+        let model = AppSettings.activeLLMModel()
 
             for (index, prompt) in scenario.enumerated() {
                 do {
@@ -1013,7 +1015,7 @@ final class ChatAgent {
             results.append(
                 StrategyBenchmarkResult(
                     strategy: strategy,
-                    model: model.rawValue,
+                    model: model,
                     totalInputTokens: totalInput,
                     totalOutputTokens: totalOutput,
                     totalTokens: totalInput + totalOutput,
@@ -1228,7 +1230,7 @@ final class ChatAgent {
     ) async throws -> ToolLoopOutcome {
         let availableTools = await mcpOrchestrator.availableTools()
         let toolDefinitions = availableTools.map { descriptor in
-            OpenAIClient.FunctionToolDefinition(
+            LLMToolDefinition(
                 name: descriptor.name,
                 description: descriptor.description,
                 parameters: descriptor.inputSchema ?? .object([
@@ -1240,7 +1242,7 @@ final class ChatAgent {
 
         var trace = AgentRunTrace(userText: userText)
         var responseID: String?
-        var input: OpenAIClient.ResponsesInput = .conversation(OpenAIClient.makeAPIInputMessages(from: messages))
+        var input: LLMInput = .conversation(messages)
         var totalInputTokens = 0
         var totalOutputTokens = 0
         var nextStepIndex = 1
@@ -1272,9 +1274,9 @@ final class ChatAgent {
                 )
 
                 return ToolLoopOutcome(
-                    response: OpenAIResponse(
+                    response: LLMResponse(
                         text: finalText,
-                        usage: OpenAIResponse.Usage(
+                        usage: LLMUsage(
                             inputTokens: totalInputTokens,
                             outputTokens: totalOutputTokens
                         )
@@ -1283,7 +1285,7 @@ final class ChatAgent {
                 )
             }
 
-            var toolOutputs: [OpenAIClient.APIInputItem] = []
+            var toolOutputs: [LLMToolOutput] = []
 
             for toolCall in modelResponse.toolCalls {
                 let executionStart = DispatchTime.now().uptimeNanoseconds
@@ -1297,7 +1299,7 @@ final class ChatAgent {
                     )
 
                     toolOutputs.append(
-                        .functionCallOutput(
+                        LLMToolOutput(
                             callID: toolCall.callID,
                             output: execution.result.modelOutputText
                         )
@@ -1322,7 +1324,7 @@ final class ChatAgent {
                     let errorOutput = "{\"ok\":false,\"error\":\(jsonEscapedString(errorMessage))}"
 
                     toolOutputs.append(
-                        .functionCallOutput(
+                        LLMToolOutput(
                             callID: toolCall.callID,
                             output: errorOutput
                         )
@@ -1346,7 +1348,7 @@ final class ChatAgent {
                 nextStepIndex += 1
             }
 
-            input = .items(toolOutputs)
+            input = .toolOutputs(toolOutputs)
         }
 
         trace.steps.append(
@@ -1545,13 +1547,13 @@ final class ChatAgent {
         struct RequestDump: Encodable {
             let model: String
             let instructions: String?
-            let input: [OpenAIClient.APIInputMessage]
+            let input: [LLMRequestMessage]
         }
 
         let dump = RequestDump(
             model: modelName,
             instructions: instructions,
-            input: OpenAIClient.makeAPIInputMessages(from: messages)
+            input: LLMRequestSerializer.messages(from: messages)
         )
 
         let encoder = JSONEncoder()
@@ -1643,7 +1645,7 @@ final class ChatAgent {
         }
 
         let systemInput = TokenCountRequestInput(
-            input: .conversation(OpenAIClient.makeAPIInputMessages(from: systemMessages)),
+            input: .conversation(systemMessages),
             instructions: trimmedInstructions.isEmpty ? nil : trimmedInstructions
         )
 
@@ -1937,7 +1939,7 @@ private struct AgentState {
 }
 
 private struct ToolLoopOutcome {
-    let response: OpenAIResponse
+    let response: LLMResponse
     var trace: AgentRunTrace
 }
 

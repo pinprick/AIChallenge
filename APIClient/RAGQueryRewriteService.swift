@@ -15,9 +15,9 @@ enum RAGQueryRewriteError: LocalizedError {
 }
 
 struct RAGQueryRewriteService {
-    private let client: OpenAIClient
+    private let client: any LLMClient
 
-    init(client: OpenAIClient = OpenAIClient()) {
+    init(client: any LLMClient = AppLLMClient()) {
         self.client = client
     }
 

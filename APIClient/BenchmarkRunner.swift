@@ -1,11 +1,11 @@
 import Foundation
 
 struct BenchmarkRunner {
-    private let client: OpenAIClient
+    private let client: any LLMClient
 
     private let models: [OpenAIModel] = [.gpt5Nano, .gpt5Mini, .gpt52]
 
-    init(client: OpenAIClient = OpenAIClient()) {
+    init(client: any LLMClient = AppLLMClient()) {
         self.client = client
     }
 
@@ -16,7 +16,14 @@ struct BenchmarkRunner {
             let start = DispatchTime.now().uptimeNanoseconds
 
             do {
-                let response = try await client.send(prompt: prompt, model: model.rawValue)
+                let response = try await client.send(
+                    request: LLMRequest(
+                        model: model.rawValue,
+                        input: .text(prompt),
+                        apiKey: KeychainManager().readKey(),
+                        options: .init()
+                    )
+                )
                 let end = DispatchTime.now().uptimeNanoseconds
 
                 let latencyMs = Int((end - start) / 1_000_000)

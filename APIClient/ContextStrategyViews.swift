@@ -3,7 +3,7 @@ import SwiftUI
 struct FactsMemoryView: View {
     let chatId: UUID
     let store: any ChatStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
 
     @State private var facts: [(String, String)] = []
@@ -67,7 +67,7 @@ struct FactsMemoryView: View {
 struct BranchingControlView: View {
     let chatId: UUID
     let store: any ChatStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
 
     @State private var agent: ChatAgent?
@@ -240,7 +240,7 @@ struct BranchingControlView: View {
 struct StrategyBenchmarkView: View {
     let chatId: UUID
     let store: any ChatStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
 
     @State private var agent: ChatAgent?

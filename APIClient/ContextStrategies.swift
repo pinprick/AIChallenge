@@ -71,7 +71,7 @@ protocol ContextStrategy {
     func onUserMessage(
         message: Message,
         conversation: inout Chat,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String?,
         options: Options
     ) async
@@ -102,7 +102,7 @@ struct SlidingWindowContextStrategy: ContextStrategy {
     func onUserMessage(
         message: Message,
         conversation: inout Chat,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String?,
         options: Options
     ) async {}
@@ -139,7 +139,7 @@ struct FactsContextStrategy: ContextStrategy {
     func onUserMessage(
         message: Message,
         conversation: inout Chat,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String?,
         options: Options
     ) async {
@@ -208,7 +208,7 @@ struct BranchingContextStrategy: ContextStrategy {
     func onUserMessage(
         message: Message,
         conversation: inout Chat,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String?,
         options: Options
     ) async {}
@@ -367,7 +367,7 @@ private struct FactsMemoryUpdater {
         currentFacts: [String: String],
         latestUserMessage: String,
         latestAssistantMessage: String?,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String,
         model: String,
         maxTokens: Int,

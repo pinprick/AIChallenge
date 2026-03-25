@@ -6,9 +6,9 @@ struct PipelineRunnerTests {
     @Test func runnerPassesOutputsBetweenSteps() async throws {
         let mcpService = MockPipelineMCPService()
         mcpService.availableTools = [
-            MCPToolDescriptor(name: "search", description: nil, inputSchema: nil),
-            MCPToolDescriptor(name: "summarize", description: nil, inputSchema: nil),
-            MCPToolDescriptor(name: "save_to_file", description: nil, inputSchema: nil)
+            MCPToolDescriptor(id: nil, serverID: nil, serverName: nil, name: "search", originalName: nil, description: nil, inputSchema: nil),
+            MCPToolDescriptor(id: nil, serverID: nil, serverName: nil, name: "summarize", originalName: nil, description: nil, inputSchema: nil),
+            MCPToolDescriptor(id: nil, serverID: nil, serverName: nil, name: "save_to_file", originalName: nil, description: nil, inputSchema: nil)
         ]
         mcpService.toolResults = [
             "search": .success(

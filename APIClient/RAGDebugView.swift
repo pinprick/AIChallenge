@@ -106,7 +106,7 @@ final class RAGDebugViewModel: ObservableObject {
         service: any RAGServicing = RAGService(),
         keychain: KeychainManaging = KeychainManager(),
         rewriteService: RAGQueryRewriteService = RAGQueryRewriteService(),
-        groundedAnswerService: RAGGroundedAnswerService = RAGGroundedAnswerService(client: OpenAIClient())
+        groundedAnswerService: RAGGroundedAnswerService = RAGGroundedAnswerService(client: AppLLMClient())
     ) {
         self.service = service
         self.keychain = keychain
@@ -384,7 +384,7 @@ final class RAGDebugViewModel: ObservableObject {
                 )
             }
 
-            let modelName = (OpenAIModel(rawValue: UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? "") ?? .gpt52).rawValue
+            let modelName = AppSettings.activeLLMModel()
             do {
                 let rewrittenQuery = try await rewriteService.rewrite(
                     query: originalQuery,
@@ -464,15 +464,15 @@ struct RAGDebugView: View {
 
     init(
         service: any RAGServicing = RAGService(),
-        openAIClient: OpenAIClient = OpenAIClient(),
+        llmClient: any LLMClient = AppLLMClient(),
         keychain: KeychainManaging = KeychainManager()
     ) {
         _viewModel = StateObject(
             wrappedValue: RAGDebugViewModel(
                 service: service,
                 keychain: keychain,
-                rewriteService: RAGQueryRewriteService(client: openAIClient),
-                groundedAnswerService: RAGGroundedAnswerService(client: openAIClient)
+                rewriteService: RAGQueryRewriteService(client: llmClient),
+                groundedAnswerService: RAGGroundedAnswerService(client: llmClient)
             )
         )
     }

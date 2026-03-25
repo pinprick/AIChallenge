@@ -13,9 +13,9 @@ struct RAGGroundedAnswerService {
     static let insufficientContextAnswer = "I don't know based on the available context. Please clarify."
     static let invalidGroundingAnswer = "I could not produce a grounded answer from the available context. Please clarify."
 
-    private let client: OpenAIClientProtocol
+    private let client: any LLMClient
 
-    init(client: OpenAIClientProtocol) {
+    init(client: any LLMClient) {
         self.client = client
     }
 

@@ -3,7 +3,7 @@ import UIKit
 
 struct TokenDebugView: View {
     let store: any ChatStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
 
     @State private var isRunning: Bool = false
@@ -340,7 +340,7 @@ struct TokenDebugView_Previews: PreviewProvider {
         NavigationStack {
             TokenDebugView(
                 store: FileChatStore(),
-                client: OpenAIClient(),
+                client: AppLLMClient(),
                 keychain: KeychainManager()
             )
         }

@@ -1,7 +1,12 @@
 import Foundation
 
 enum AISettingsKeys {
+    static let provider = "ai.provider"
     static let model = "ai.model"
+    static let openAIModel = "ai.openai_model"
+    static let customModel = "ai.custom_model"
+    static let customBaseURL = "ai.custom_base_url"
+    static let providerTimeout = "ai.provider_timeout"
 }
 
 enum OpenAIModel: String, CaseIterable, Identifiable {
@@ -108,6 +113,12 @@ struct AppSettings {
     private static let defaults = UserDefaults.standard
 
     private enum Keys {
+        static let llmProvider = AISettingsKeys.provider
+        static let llmLegacyModel = AISettingsKeys.model
+        static let llmOpenAIModel = AISettingsKeys.openAIModel
+        static let llmCustomModel = AISettingsKeys.customModel
+        static let llmCustomBaseURL = AISettingsKeys.customBaseURL
+        static let llmProviderTimeout = AISettingsKeys.providerTimeout
         static let outputFormat = "app_output_format"
         static let maxOutputTokens = "app_max_output_tokens"
         static let stopMarker = "app_stop_marker"
@@ -139,6 +150,126 @@ struct AppSettings {
     }
 
     // MARK: - Output format
+
+    static func llmProviderKind() -> LLMProviderKind {
+        if let raw = defaults.string(forKey: Keys.llmProvider),
+           let value = LLMProviderKind(rawValue: raw) {
+            return value
+        }
+        return .openAI
+    }
+
+    static func setLLMProviderKind(_ provider: LLMProviderKind) {
+        defaults.set(provider.rawValue, forKey: Keys.llmProvider)
+    }
+
+    static func activeLLMModel() -> String {
+        model(for: llmProviderKind())
+    }
+
+    static func setActiveLLMModel(_ model: String) {
+        setLLMModel(model, for: llmProviderKind())
+    }
+
+    static func model(for provider: LLMProviderKind) -> String {
+        switch provider {
+        case .openAI:
+            let stored = defaults.string(forKey: Keys.llmOpenAIModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !stored.isEmpty {
+                return stored
+            }
+
+            let legacy = defaults.string(forKey: Keys.llmLegacyModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if OpenAIModel(rawValue: legacy) != nil {
+                return legacy
+            }
+
+            return OpenAIModel.gpt52.rawValue
+
+        case .localHTTP:
+            let stored = defaults.string(forKey: Keys.llmCustomModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !stored.isEmpty {
+                return stored
+            }
+
+            let legacy = defaults.string(forKey: Keys.llmLegacyModel)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !legacy.isEmpty {
+                return legacy
+            }
+
+            return ""
+        }
+    }
+
+    static func setLLMModel(_ model: String, for provider: LLMProviderKind) {
+        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch provider {
+        case .openAI:
+            if trimmed.isEmpty {
+                defaults.removeObject(forKey: Keys.llmOpenAIModel)
+            } else {
+                defaults.set(trimmed, forKey: Keys.llmOpenAIModel)
+            }
+        case .localHTTP:
+            if trimmed.isEmpty {
+                defaults.removeObject(forKey: Keys.llmCustomModel)
+            } else {
+                defaults.set(trimmed, forKey: Keys.llmCustomModel)
+            }
+        }
+    }
+
+    static func customLLMBaseURLString() -> String {
+        defaults.string(forKey: Keys.llmCustomBaseURL) ?? ""
+    }
+
+    static func setCustomLLMBaseURLString(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            defaults.removeObject(forKey: Keys.llmCustomBaseURL)
+        } else {
+            defaults.set(trimmed, forKey: Keys.llmCustomBaseURL)
+        }
+    }
+
+    static func llmProviderTimeout() -> TimeInterval {
+        if defaults.object(forKey: Keys.llmProviderTimeout) == nil {
+            return 60
+        }
+        let value = defaults.double(forKey: Keys.llmProviderTimeout)
+        return max(10, value)
+    }
+
+    static func setLLMProviderTimeout(_ timeout: TimeInterval) {
+        defaults.set(max(10, timeout), forKey: Keys.llmProviderTimeout)
+    }
+
+    static func activeLLMConfiguration(apiKey: String?) -> LLMEndpointConfiguration {
+        let provider = llmProviderKind()
+        let model = activeLLMModel()
+        let timeout = llmProviderTimeout()
+
+        switch provider {
+        case .openAI:
+            return LLMEndpointConfiguration(
+                providerKind: .openAI,
+                model: model,
+                baseURL: nil,
+                apiKey: apiKey,
+                timeout: timeout
+            )
+        case .localHTTP:
+            let baseURL = URL(string: customLLMBaseURLString().trimmingCharacters(in: .whitespacesAndNewlines))
+            return LLMEndpointConfiguration(
+                providerKind: .localHTTP,
+                model: model,
+                baseURL: baseURL,
+                apiKey: apiKey,
+                timeout: timeout
+            )
+        }
+    }
 
     static func outputFormat() -> OutputFormat {
         if let raw = defaults.string(forKey: Keys.outputFormat),

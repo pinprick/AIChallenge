@@ -20,7 +20,7 @@ struct ChatDetailView: View {
     let store: any ChatStoreProtocol
     let projectStore: any ProjectStoreProtocol
     let userMemoryStore: any UserMemoryStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
     let onChatChanged: () -> Void
 

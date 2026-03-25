@@ -7,11 +7,11 @@ final class ChatViewModel: ObservableObject {
     @Published var isLoading: Bool = false
     @Published var errorMessage: String? = nil
 
-    private let client: OpenAIClientProtocol
+    private let client: any LLMClient
     private let keychain: KeychainManaging
 
     init(
-        client: OpenAIClientProtocol = OpenAIClient(),
+        client: any LLMClient = AppLLMClient(),
         keychain: KeychainManaging = KeychainManager()
     ) {
         self.client = client
@@ -22,7 +22,9 @@ final class ChatViewModel: ObservableObject {
         let trimmed = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        guard let apiKey = keychain.readKey(), !apiKey.isEmpty else {
+        let apiKey = keychain.readKey()
+        if client.capabilities.requiresAPIKey,
+           (apiKey?.isEmpty ?? true) {
             errorMessage = "Missing API key. Please enter your API key in Settings."
             return
         }
@@ -114,4 +116,3 @@ final class ChatViewModel: ObservableObject {
         )
     }
 }
-

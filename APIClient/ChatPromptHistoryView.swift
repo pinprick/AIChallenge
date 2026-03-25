@@ -3,7 +3,7 @@ import SwiftUI
 struct ChatPromptHistoryView: View {
     let chatId: UUID
     let store: any ChatStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
 
     @State private var agent: ChatAgent?

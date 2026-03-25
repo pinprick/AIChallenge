@@ -18,6 +18,8 @@ private struct MockTokenCounter: TokenCounter {
                     return values["history"] ?? 0
                 }
                 return values["full"] ?? 0
+            case .toolOutputs:
+                return 0
             }
         }
         return 0
@@ -39,11 +41,11 @@ struct TokenMetricsTests {
             modelName: OpenAIModel.gpt52.rawValue,
             userInput: "new",
             historyInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: historyMessages)),
+                input: .conversation(historyMessages),
                 instructions: "follow"
             ),
             fullInput: TokenCountRequestInput(
-                input: .conversation(OpenAIClient.makeAPIInputMessages(from: fullMessages)),
+                input: .conversation(fullMessages),
                 instructions: "follow"
             ),
             modelContextLimit: 120

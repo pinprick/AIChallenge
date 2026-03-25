@@ -3,7 +3,7 @@ import SwiftUI
 struct ProjectsView: View {
     let chatStore: any ChatStoreProtocol
     let projectStore: any ProjectStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
     let userMemoryStore: any UserMemoryStoreProtocol
 
@@ -94,7 +94,7 @@ struct ProjectDetailView: View {
     let projectId: UUID
     let chatStore: any ChatStoreProtocol
     let projectStore: any ProjectStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
     let userMemoryStore: any UserMemoryStoreProtocol
 

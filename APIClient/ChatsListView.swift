@@ -9,7 +9,7 @@ struct ChatsListView: View {
     let store: any ChatStoreProtocol
     let projectStore: any ProjectStoreProtocol
     let userMemoryStore: any UserMemoryStoreProtocol
-    let client: OpenAIClient
+    let client: any LLMClient
     let keychain: KeychainManaging
 
     @State private var chats: [ChatSummary] = []

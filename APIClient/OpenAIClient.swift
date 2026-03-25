@@ -1,16 +1,5 @@
 import Foundation
 
-protocol OpenAIClientProtocol {
-    func sendMessage(input: String, apiKey: String, options: Options) async throws -> String
-}
-
-extension OpenAIClientProtocol {
-    
-    func sendMessage(input: String, apiKey: String) async throws -> String {
-        return try await sendMessage(input: input, apiKey: apiKey, options: .init())
-    }
-}
-
 enum OpenAIClientError: Error {
     case invalidURL
     case missingAPIKey
@@ -103,7 +92,7 @@ enum JSONValue: Encodable {
 }
 
 struct OpenAIResponse {
-    struct Usage {
+    struct Usage: Equatable {
         let inputTokens: Int
         let outputTokens: Int
     }
@@ -112,7 +101,7 @@ struct OpenAIResponse {
     let usage: Usage
 }
 
-struct OpenAIClient: OpenAIClientProtocol {
+struct OpenAIClient: LLMClient {
     struct FunctionToolDefinition: Encodable {
         let type: String = "function"
         let name: String
@@ -133,7 +122,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let toolCalls: [FunctionToolCall]
     }
 
-    enum ResponsesInput: Encodable {
+    private enum ResponsesInput: Encodable {
         case text(String)
         case conversation([APIInputMessage])
         case items([APIInputItem])
@@ -161,7 +150,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let text: String
     }
 
-    enum APIInputItem: Encodable {
+    private enum APIInputItem: Encodable {
         case functionCallOutput(callID: String, output: String)
 
         func encode(to encoder: Encoder) throws {
@@ -175,6 +164,14 @@ struct OpenAIClient: OpenAIClientProtocol {
             }
         }
     }
+
+    private let session: URLSession
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    var capabilities: LLMCapabilities { .openAI }
 
     private struct OpenAIRequest: Encodable {
         let model: String
@@ -306,7 +303,7 @@ struct OpenAIClient: OpenAIClientProtocol {
     }
 
     private var selectedModel: OpenAIModel {
-        let rawValue = UserDefaults.standard.string(forKey: AISettingsKeys.model) ?? ""
+        let rawValue = AppSettings.model(for: .openAI)
         return OpenAIModel(rawValue: rawValue) ?? .gpt52
     }
 
@@ -327,21 +324,21 @@ struct OpenAIClient: OpenAIClientProtocol {
         )
     }
 
-    func sendConversation(messages: [Message], apiKey: String, model: String, options: Options = .init()) async throws -> OpenAIResponse {
+    func sendConversation(messages: [Message], apiKey: String?, model: String, options: Options = .init()) async throws -> OpenAIResponse {
         let apiMessages = Self.makeAPIInputMessages(from: messages)
 
         return try await sendRequest(
             input: .conversation(apiMessages),
-            apiKey: apiKey,
+            apiKey: try requireAPIKey(apiKey),
             modelId: model,
             options: options
         )
     }
 
-    func sendToolConversation(
+    private func sendToolConversation(
         input: ResponsesInput,
         previousResponseID: String? = nil,
-        apiKey: String,
+        apiKey: String?,
         model: String,
         options: Options = .init(),
         tools: [FunctionToolDefinition]
@@ -349,7 +346,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let payload = try await sendRequest(
             input: input,
             previousResponseID: previousResponseID,
-            apiKey: apiKey,
+            apiKey: try requireAPIKey(apiKey),
             modelId: model,
             options: options,
             tools: tools
@@ -387,11 +384,11 @@ struct OpenAIClient: OpenAIClientProtocol {
         )
     }
 
-    func countInputTokens(
+    private func countInputTokens(
         model: String,
         input: ResponsesInput,
         instructions: String?,
-        apiKey: String
+        apiKey: String?
     ) async throws -> Int {
         guard let url = URL(string: "https://api.openai.com/v1/responses/input_tokens") else {
             throw OpenAIClientError.invalidURL
@@ -399,7 +396,7 @@ struct OpenAIClient: OpenAIClientProtocol {
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(try requireAPIKey(apiKey))", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
         let body = InputTokensRequest(
@@ -409,7 +406,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         )
         request.httpBody = try JSONEncoder().encode(body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
 
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             if let apiError = try? JSONDecoder().decode(OpenAIErrorResponse.self, from: data) {
@@ -428,14 +425,92 @@ struct OpenAIClient: OpenAIClientProtocol {
         throw OpenAIClientError.decodingFailed
     }
 
-    func sendMessage(input: String, apiKey: String, options: Options = .init()) async throws -> String {
+    func sendMessage(input: String, apiKey: String?, options: Options = .init()) async throws -> String {
         let response = try await sendRequest(
             input: .text(input),
-            apiKey: apiKey,
+            apiKey: try requireAPIKey(apiKey),
             modelId: selectedModelId,
             options: options
         )
         return response.text
+    }
+
+    func send(request: LLMRequest) async throws -> LLMResponse {
+        let response: OpenAIResponse
+
+        switch request.input {
+        case .text(let text):
+            response = try await sendRequest(
+                input: .text(text),
+                apiKey: try requireAPIKey(request.apiKey),
+                modelId: request.model,
+                options: request.options
+            )
+        case .conversation(let messages):
+            response = try await sendConversation(
+                messages: messages,
+                apiKey: request.apiKey,
+                model: request.model,
+                options: request.options
+            )
+        case .toolOutputs(let outputs):
+            response = try await sendRequest(
+                input: .items(outputs.map { .functionCallOutput(callID: $0.callID, output: $0.output) }),
+                apiKey: try requireAPIKey(request.apiKey),
+                modelId: request.model,
+                options: request.options
+            )
+        }
+
+        return LLMResponse(
+            text: response.text,
+            usage: LLMUsage(inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens)
+        )
+    }
+
+    func sendTools(request: LLMToolRequest) async throws -> LLMToolResponse {
+        let input: ResponsesInput
+        switch request.input {
+        case .text(let text):
+            input = .text(text)
+        case .conversation(let messages):
+            input = .conversation(Self.makeAPIInputMessages(from: messages))
+        case .toolOutputs(let outputs):
+            input = .items(outputs.map { .functionCallOutput(callID: $0.callID, output: $0.output) })
+        }
+
+        let response = try await sendToolConversation(
+            input: input,
+            previousResponseID: request.previousResponseID,
+            apiKey: request.apiKey,
+            model: request.model,
+            options: request.options,
+            tools: request.tools.map {
+                FunctionToolDefinition(
+                    name: $0.name,
+                    description: $0.description,
+                    parameters: $0.parameters
+                )
+            }
+        )
+
+        return LLMToolResponse(
+            responseID: response.responseID,
+            text: response.text,
+            usage: LLMUsage(inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens),
+            toolCalls: response.toolCalls.map {
+                LLMToolCall(callID: $0.callID, name: $0.name, arguments: $0.arguments)
+            }
+        )
+    }
+
+    func countInputTokens(request: LLMTokenCountRequest) async throws -> Int {
+        try await countInputTokens(
+            model: request.model,
+            input: makeResponsesInput(from: request.input),
+            instructions: request.instructions,
+            apiKey: request.apiKey
+        )
     }
 
     private func sendRequest(input: ResponsesInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
@@ -555,7 +630,7 @@ struct OpenAIClient: OpenAIClientProtocol {
         let encoder = JSONEncoder()
         request.httpBody = try encoder.encode(body)
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
 
         if let httpResponse = response as? HTTPURLResponse, !(200...299).contains(httpResponse.statusCode) {
             if let apiError = try? JSONDecoder().decode(OpenAIErrorResponse.self, from: data) {
@@ -582,6 +657,23 @@ struct OpenAIClient: OpenAIClientProtocol {
                 role: message.role.rawValue,
                 content: [APIInputContent(type: contentType, text: message.content)]
             )
+        }
+    }
+
+    private func requireAPIKey(_ apiKey: String?) throws -> String {
+        let trimmed = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { throw OpenAIClientError.missingAPIKey }
+        return trimmed
+    }
+
+    private func makeResponsesInput(from input: LLMInput) -> ResponsesInput {
+        switch input {
+        case .text(let text):
+            return .text(text)
+        case .conversation(let messages):
+            return .conversation(Self.makeAPIInputMessages(from: messages))
+        case .toolOutputs(let outputs):
+            return .items(outputs.map { .functionCallOutput(callID: $0.callID, output: $0.output) })
         }
     }
 }

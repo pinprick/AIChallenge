@@ -13,7 +13,7 @@ struct APIClientApp: App {
     private let chatStore: FileChatStore
     private let projectStore: LocalProjectStore
     private let userMemoryStore: LocalUserMemoryStore
-    private let openAIClient: OpenAIClient
+    private let llmClient: AppLLMClient
     private let keychainManager: KeychainManager
     private let scheduledTaskPollingService: ScheduledTaskPollingService
     private let scheduledTaskRegistry: ScheduledTaskRegistry
@@ -23,7 +23,7 @@ struct APIClientApp: App {
         self.chatStore = FileChatStore()
         self.projectStore = LocalProjectStore.shared
         self.userMemoryStore = LocalUserMemoryStore.shared
-        self.openAIClient = OpenAIClient()
+        self.llmClient = AppLLMClient()
         self.keychainManager = KeychainManager()
         self.scheduledTaskPollingService = ScheduledTaskPollingService(store: chatStore)
         self.scheduledTaskRegistry = ScheduledTaskRegistry(store: chatStore)
@@ -39,7 +39,7 @@ struct APIClientApp: App {
                 store: chatStore,
                 projectStore: projectStore,
                 userMemoryStore: userMemoryStore,
-                client: openAIClient,
+                client: llmClient,
                 keychain: keychainManager
             )
         }

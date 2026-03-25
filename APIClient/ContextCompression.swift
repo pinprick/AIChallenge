@@ -206,7 +206,7 @@ actor ContextCompressor {
         summarizeChunkSize: Int,
         summaryModel: String,
         summaryMaxTokens: Int,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String
     ) async -> [SummaryBlock] {
         guard keepLastN >= 0, summarizeChunkSize > 0 else {
@@ -269,7 +269,7 @@ actor ContextCompressor {
         range: ClosedRange<Int>,
         summaryModel: String,
         summaryMaxTokens: Int,
-        client: OpenAIClient,
+        client: any LLMClient,
         apiKey: String
     ) async throws -> SummaryBlock {
         let excerptMessages = Array(chat.messages[range])
