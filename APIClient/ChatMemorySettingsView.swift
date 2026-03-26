@@ -29,6 +29,7 @@ struct ChatMemorySettingsView: View {
     @State private var isRAGEnabled: Bool = false
     @State private var rewriteMode: ChatRAGRewriteMode = .off
     @State private var useRelevanceFilter: Bool = false
+    @State private var generationBackend: RAGGenerationBackend = .cloud
     @State private var errorMessage: String?
 
     var body: some View {
@@ -65,6 +66,13 @@ struct ChatMemorySettingsView: View {
                         .foregroundStyle(.secondary)
 
                     if isRAGEnabled {
+                        Picker("Generation Backend", selection: $generationBackend) {
+                            ForEach(RAGGenerationBackend.allCases) { backend in
+                                Text(backend.title).tag(backend)
+                            }
+                        }
+                        .pickerStyle(.menu)
+
                         Picker("Query Rewrite", selection: $rewriteMode) {
                             ForEach(ChatRAGRewriteMode.allCases) { mode in
                                 Text(mode.title).tag(mode)
@@ -73,6 +81,12 @@ struct ChatMemorySettingsView: View {
                         .pickerStyle(.menu)
 
                         Toggle("Use Relevance Filter", isOn: $useRelevanceFilter)
+
+                        Text(generationBackend == .local
+                             ? "This chat will use local retrieval and local generation. Cloud failures will not affect this flow."
+                             : "This chat will use local retrieval and cloud generation.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
 
                         Text("Advanced retrieval tuning stays in RAG Debug Tools. Chat keeps only the simple switches needed for day-to-day use.")
                             .font(.footnote)
@@ -85,7 +99,13 @@ struct ChatMemorySettingsView: View {
         .onAppear(perform: load)
         .onChange(of: wmMode) { _, _ in saveModes() }
         .onChange(of: ltMode) { _, _ in saveModes() }
-        .onChange(of: isRAGEnabled) { _, _ in saveModes() }
+        .onChange(of: isRAGEnabled) { oldValue, newValue in
+            if !oldValue, newValue {
+                generationBackend = recommendedGenerationBackend()
+            }
+            saveModes()
+        }
+        .onChange(of: generationBackend) { _, _ in saveModes() }
         .onChange(of: rewriteMode) { _, _ in saveModes() }
         .onChange(of: useRelevanceFilter) { _, _ in saveModes() }
         .alert("Error", isPresented: Binding(
@@ -118,6 +138,9 @@ struct ChatMemorySettingsView: View {
                 }
             } ?? .projectDefault
             isRAGEnabled = loaded.isRAGEnabled
+            generationBackend = loaded.isRAGEnabled
+                ? loaded.ragSettings.generationBackend
+                : recommendedGenerationBackend()
             rewriteMode = loaded.ragSettings.rewriteMode
             useRelevanceFilter = loaded.ragSettings.useRelevanceFilter
         } catch {
@@ -147,7 +170,8 @@ struct ChatMemorySettingsView: View {
         chat.isRAGEnabled = isRAGEnabled
         chat.ragSettings = ChatRAGSettings(
             rewriteMode: rewriteMode,
-            useRelevanceFilter: useRelevanceFilter
+            useRelevanceFilter: useRelevanceFilter,
+            generationBackend: generationBackend
         )
 
         chat.updatedAt = Date()
@@ -180,5 +204,9 @@ struct ChatMemorySettingsView: View {
             return project.defaultLongTermMemoryMode
         }
         return .off
+    }
+
+    private func recommendedGenerationBackend() -> RAGGenerationBackend {
+        AppSettings.llmProviderKind() == .localHTTP ? .local : .cloud
     }
 }

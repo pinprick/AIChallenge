@@ -13,8 +13,26 @@ enum OverflowHandling {
 }
 
 final class ChatAgent {
+    private struct GenerationRuntime {
+        let backend: RAGGenerationBackend
+        let providerKind: LLMProviderKind
+        let client: any LLMClient
+        let modelName: String
+        let endpointDescription: String
+        let serviceName: String
+        let apiKey: String?
+    }
+
+    private struct RAGContextPayload {
+        let context: String?
+        let debugSnapshot: ChatRAGDebugSnapshot?
+        let response: RAGSearchResponse?
+        let retrievalLatencyMs: Int
+    }
+
     private(set) var chat: Chat
     private var state = AgentState()
+    private var lastGenerationRuntimeForLogging: GenerationRuntime?
 
     private let store: any ChatStoreProtocol
     private let client: any LLMClient
@@ -55,6 +73,9 @@ final class ChatAgent {
     var ragSettings: ChatRAGSettings { chat.ragSettings }
     var lastRAGContext: String? { chat.lastRAGContext }
     var lastRAGDebugSnapshot: ChatRAGDebugSnapshot? { chat.lastRAGDebugSnapshot }
+    var ragComparisonRuns: [RAGComparisonRun] { chat.ragComparisonRuns }
+    var generationBackendTitle: String { activeGenerationBackend().shortTitle }
+    var generationModelName: String { activeGenerationRuntime().modelName }
 
     init(
         chat: Chat,
@@ -86,25 +107,81 @@ final class ChatAgent {
         self.ragQueryRewriteService = ragQueryRewriteService
     }
 
+    private func generationRuntime(for backend: RAGGenerationBackend) -> GenerationRuntime {
+        let trimmedKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !chat.isRAGEnabled && backend == .cloud {
+            let providerKind = AppSettings.llmProviderKind()
+            return GenerationRuntime(
+                backend: .cloud,
+                providerKind: providerKind,
+                client: client,
+                modelName: AppSettings.activeLLMModel(),
+                endpointDescription: providerKind == .localHTTP
+                    ? AppSettings.customLLMBaseURLString()
+                    : "https://api.openai.com/v1/responses",
+                serviceName: providerKind == .localHTTP ? "LocalLLMClient(AppLLMClient)" : "OpenAIClient(AppLLMClient)",
+                apiKey: trimmedKey
+            )
+        }
+
+        let configuration = AppSettings.configuration(for: backend.providerKind, apiKey: trimmedKey)
+        let resolvedClient = LLMClientFactory().makeClient(configuration: configuration)
+        return GenerationRuntime(
+            backend: backend,
+            providerKind: configuration.providerKind,
+            client: resolvedClient,
+            modelName: configuration.model,
+            endpointDescription: configuration.providerKind == .localHTTP
+                ? (configuration.baseURL?.absoluteString ?? "<invalid local endpoint>")
+                : "https://api.openai.com/v1/responses",
+            serviceName: configuration.providerKind == .localHTTP ? "LocalLLMClient" : "OpenAIClient",
+            apiKey: configuration.apiKey
+        )
+    }
+
+    private func activeGenerationRuntime() -> GenerationRuntime {
+        guard chat.isRAGEnabled else {
+            return generationRuntime(for: .cloud)
+        }
+        return generationRuntime(for: chat.ragSettings.generationBackend)
+    }
+
+    private func activeGenerationBackend() -> RAGGenerationBackend {
+        chat.isRAGEnabled ? chat.ragSettings.generationBackend : .cloud
+    }
+
     func send(
         userText: String,
         overflowHandling: OverflowHandling? = nil,
         strategyOverride: ContextStrategyKind? = nil,
         windowSizeOverride: Int? = nil
     ) async throws -> AgentResponse {
+        syncChatStateFromStore()
         let trimmed = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw OpenAIClientError.requestFailed
         }
 
-        let modelName = AppSettings.activeLLMModel()
+        let generationRuntime = activeGenerationRuntime()
+        lastGenerationRuntimeForLogging = generationRuntime
+        try validateGenerationRuntime(generationRuntime)
+        let executionClient = generationRuntime.client
+        let modelName = generationRuntime.modelName
         let effectiveOverflowHandling = overflowHandling ?? appOverflowHandlingSetting()
         let strategyKind = strategyOverride ?? AppSettings.contextStrategyKind()
         let windowSize = max(6, min(30, windowSizeOverride ?? AppSettings.contextWindowSize()))
         let strategy = ContextStrategyFactory.make(kind: strategyKind)
+        logGenerationRoute(
+            scope: "chat_send",
+            runtime: generationRuntime,
+            extra: "rag_enabled=\(chat.isRAGEnabled) selected_backend=\(chat.ragSettings.generationBackend.rawValue)"
+        )
 
         let mode = tokenCountModeFromSettings()
-        let counter: any TokenCounter = mode == .remotePreflight && client.capabilities.supportsRemoteTokenCounting
+        let supportsMatchedRemoteCounter = generationRuntime.backend.providerKind == AppSettings.llmProviderKind()
+        let counter: any TokenCounter = mode == .remotePreflight &&
+            executionClient.capabilities.supportsRemoteTokenCounting &&
+            supportsMatchedRemoteCounter
             ? remoteTokenCounter
             : localTokenCounter
         let verboseEnabled = AppSettings.verboseLogging()
@@ -124,13 +201,16 @@ final class ChatAgent {
 
         var workingChat = chat
         workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
-        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if client.capabilities.requiresAPIKey,
+        let apiKey = generationRuntime.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if executionClient.capabilities.requiresAPIKey,
            (apiKey?.isEmpty ?? true) {
             throw OpenAIClientError.missingAPIKey
         }
 
-        let ragPayload = await retrieveKnowledgeBaseContext(for: trimmed, apiKey: apiKey ?? "", modelName: modelName)
+        let ragPayload = await retrieveKnowledgeBaseContext(
+            for: trimmed,
+            generationRuntime: generationRuntime
+        )
         let knowledgeBaseContext = ragPayload.context
         workingChat.lastRAGContext = ragPayload.context
         workingChat.lastRAGDebugSnapshot = ragPayload.debugSnapshot
@@ -138,7 +218,7 @@ final class ChatAgent {
         await strategy.onUserMessage(
             message: userMessage,
             conversation: &workingChat,
-            client: client,
+            client: executionClient,
             apiKey: apiKey,
             options: options
         )
@@ -332,8 +412,8 @@ final class ChatAgent {
 
         do {
             var executionOutcome: ToolLoopOutcome
-            if conversationMode == .simpleChat || !client.capabilities.supportsToolCalling {
-                let plainResponse = try await client.sendConversation(
+            if conversationMode == .simpleChat || !executionClient.capabilities.supportsToolCalling {
+                let plainResponse = try await executionClient.sendConversation(
                     messages: requestMessagesForSend,
                     apiKey: apiKey,
                     model: modelName,
@@ -345,6 +425,7 @@ final class ChatAgent {
                 )
             } else {
                 executionOutcome = try await executeModelLoop(
+                    client: executionClient,
                     messages: requestMessagesForSend,
                     apiKey: apiKey ?? "",
                     modelName: modelName,
@@ -373,7 +454,7 @@ final class ChatAgent {
                     verboseLog("🧠 retry_prompt_before_send=\n\(retryDump)")
                 }
                 do {
-                    let retried = try await client.sendConversation(
+                    let retried = try await executionClient.sendConversation(
                         messages: retryMessages,
                         apiKey: apiKey,
                         model: modelName,
@@ -678,6 +759,7 @@ final class ChatAgent {
     }
 
     func runComparison(prompt overridePrompt: String? = nil) async throws -> [BenchmarkEntry] {
+        syncChatStateFromStore()
         let promptText = (overridePrompt?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? chat.messages.last(where: { $0.role == .user })?.content
 
@@ -685,12 +767,19 @@ final class ChatAgent {
             throw OpenAIClientError.requestFailed
         }
 
-        let apiKey = apiKeyProvider()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !apiKey.isEmpty else {
+        let runtime = activeGenerationRuntime()
+        try validateGenerationRuntime(runtime)
+        logGenerationRoute(
+            scope: "context_compare",
+            runtime: runtime,
+            extra: "rag_enabled=\(chat.isRAGEnabled) selected_backend=\(chat.ragSettings.generationBackend.rawValue)"
+        )
+        let apiKey = runtime.apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if runtime.client.capabilities.requiresAPIKey, apiKey.isEmpty {
             throw OpenAIClientError.missingAPIKey
         }
 
-        let model = AppSettings.activeLLMModel()
+        let model = runtime.modelName
         let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
         let keepLastN = AppSettings.keepLastN()
         let chunkSize = AppSettings.summarizeChunkSize()
@@ -743,7 +832,7 @@ final class ChatAgent {
             let started = DispatchTime.now().uptimeNanoseconds
 
             do {
-                let response = try await client.sendConversation(
+                let response = try await runtime.client.sendConversation(
                     messages: payload.messages,
                     apiKey: apiKey,
                     model: model,
@@ -813,7 +902,8 @@ final class ChatAgent {
         return results
     }
 
-    func makePromptSnapshots(prompt overridePrompt: String? = nil) throws -> (full: PromptSnapshot, compressed: PromptSnapshot, requestID: UUID) {
+    func runRAGComparison(prompt overridePrompt: String? = nil) async throws -> RAGComparisonRun {
+        syncChatStateFromStore()
         let promptText = (overridePrompt?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? chat.messages.last(where: { $0.role == .user })?.content
 
@@ -821,7 +911,143 @@ final class ChatAgent {
             throw OpenAIClientError.requestFailed
         }
 
-        let model = AppSettings.activeLLMModel()
+        guard chat.isRAGEnabled else {
+            throw OpenAIClientError.apiError("Enable RAG for this chat before running backend comparison.")
+        }
+
+        let retrievalRuntime = activeGenerationRuntime()
+        let ragPayload = await retrieveKnowledgeBaseContext(for: promptText, generationRuntime: retrievalRuntime)
+        chat.lastRAGContext = ragPayload.context
+        chat.lastRAGDebugSnapshot = ragPayload.debugSnapshot
+
+        let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
+        let requestMessages = buildRAGComparisonMessages(
+            prompt: promptText,
+            knowledgeBaseContext: ragPayload.context,
+            options: options
+        )
+
+        var attempts: [RAGComparisonAttempt] = []
+        for backend in RAGGenerationBackend.allCases {
+            let runtime = generationRuntime(for: backend)
+            logGenerationRoute(
+                scope: "rag_compare_\(backend.rawValue)",
+                runtime: runtime,
+                extra: "shared_retrieval_query=\"\(summarizeForLog(ragPayload.debugSnapshot?.retrievalQuery ?? promptText))\""
+            )
+            let started = DispatchTime.now().uptimeNanoseconds
+
+            do {
+                try validateGenerationRuntime(runtime)
+            } catch {
+                let message = (error as? OpenAIClientError)?.userMessage ?? error.localizedDescription
+                attempts.append(
+                    RAGComparisonAttempt(
+                        backend: backend,
+                        model: runtime.modelName,
+                        answer: nil,
+                        generationLatencyMs: 0,
+                        pipelineLatencyMs: ragPayload.retrievalLatencyMs,
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        totalTokens: 0,
+                        succeeded: false,
+                        errorSummary: message
+                    )
+                )
+                continue
+            }
+
+            if runtime.client.capabilities.requiresAPIKey,
+               (runtime.apiKey?.isEmpty ?? true) {
+                attempts.append(
+                    RAGComparisonAttempt(
+                        backend: backend,
+                        model: runtime.modelName,
+                        answer: nil,
+                        generationLatencyMs: 0,
+                        pipelineLatencyMs: ragPayload.retrievalLatencyMs,
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        totalTokens: 0,
+                        succeeded: false,
+                        errorSummary: OpenAIClientError.missingAPIKey.userMessage
+                    )
+                )
+                continue
+            }
+
+            do {
+                let response = try await runtime.client.sendConversation(
+                    messages: requestMessages,
+                    apiKey: runtime.apiKey,
+                    model: runtime.modelName,
+                    options: options
+                )
+                let generationLatencyMs = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+                let trimmedAnswer = response.text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                attempts.append(
+                    RAGComparisonAttempt(
+                        backend: backend,
+                        model: runtime.modelName,
+                        answer: trimmedAnswer,
+                        generationLatencyMs: generationLatencyMs,
+                        pipelineLatencyMs: ragPayload.retrievalLatencyMs + generationLatencyMs,
+                        inputTokens: response.usage.inputTokens,
+                        outputTokens: response.usage.outputTokens,
+                        totalTokens: response.usage.inputTokens + response.usage.outputTokens,
+                        succeeded: !trimmedAnswer.isEmpty,
+                        errorSummary: trimmedAnswer.isEmpty ? OpenAIClientError.missingOutput.userMessage : nil,
+                        emptyResponse: trimmedAnswer.isEmpty
+                    )
+                )
+            } catch {
+                let generationLatencyMs = Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+                let message = (error as? OpenAIClientError)?.userMessage ?? error.localizedDescription
+                attempts.append(
+                    RAGComparisonAttempt(
+                        backend: backend,
+                        model: runtime.modelName,
+                        answer: nil,
+                        generationLatencyMs: generationLatencyMs,
+                        pipelineLatencyMs: ragPayload.retrievalLatencyMs + generationLatencyMs,
+                        inputTokens: 0,
+                        outputTokens: 0,
+                        totalTokens: 0,
+                        succeeded: false,
+                        errorSummary: message
+                    )
+                )
+            }
+        }
+
+        let run = RAGComparisonRun(
+            chatId: chat.id,
+            query: promptText,
+            retrievalQuery: ragPayload.debugSnapshot?.retrievalQuery,
+            rewrittenQuery: ragPayload.debugSnapshot?.rewrittenQuery,
+            generationContext: ragPayload.context,
+            retrievalLatencyMs: ragPayload.retrievalLatencyMs,
+            retrievalResultCount: ragPayload.debugSnapshot?.resultCount ?? ragPayload.response?.results.count ?? 0,
+            attempts: attempts
+        )
+        chat.ragComparisonRuns.append(run)
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
+        return run
+    }
+
+    func makePromptSnapshots(prompt overridePrompt: String? = nil) throws -> (full: PromptSnapshot, compressed: PromptSnapshot, requestID: UUID) {
+        syncChatStateFromStore()
+        let promptText = (overridePrompt?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? chat.messages.last(where: { $0.role == .user })?.content
+
+        guard let promptText, !promptText.isEmpty else {
+            throw OpenAIClientError.requestFailed
+        }
+
+        let model = activeGenerationRuntime().modelName
         let options = buildOptionsFromSettings(for: chat.taskContext?.effectiveProfile)
         let keepLastN = AppSettings.keepLastN()
         let chunkSize = AppSettings.summarizeChunkSize()
@@ -850,6 +1076,48 @@ final class ChatAgent {
         )
 
         return (full, compressed, UUID())
+    }
+
+    private func buildRAGComparisonMessages(
+        prompt: String,
+        knowledgeBaseContext: String?,
+        options: Options
+    ) -> [Message] {
+        let pendingUserMessage = Message(chatId: chat.id, role: .user, content: prompt)
+        let assembler = PromptAssembler(projectStore: projectStore, userMemoryStore: userMemoryStore)
+        let taskContext = chat.taskContext
+        let conversationMode = taskContext?.conversationMode ?? .simpleChat
+
+        return assembler.assemble(
+            chat: chat,
+            sessionMessages: chat.messages,
+            currentUserMessage: pendingUserMessage,
+            baseInstructions: joinSystemBase(
+                instructions: options.instructions,
+                systemParts: [chat.systemInstructions]
+            ),
+            knowledgeBaseContext: knowledgeBaseContext,
+            taskContext: taskContext,
+            includeTaskState: conversationMode == .structuredTask,
+            planArtifact: chat.planArtifact,
+            executionArtifact: chat.executionArtifact,
+            validationArtifact: chat.validationArtifact,
+            invariants: loadResolvedInvariants(for: chat),
+            invariantEnforcementMode: AppSettings.invariantEnforcementMode()
+        ).messages
+    }
+
+    func updateRAGComparisonRun(
+        id: UUID,
+        preferredBackend: RAGGenerationBackend?,
+        notes: String
+    ) throws {
+        guard let index = chat.ragComparisonRuns.firstIndex(where: { $0.id == id }) else { return }
+        chat.ragComparisonRuns[index].preferredBackend = preferredBackend
+        let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        chat.ragComparisonRuns[index].notes = trimmedNotes.isEmpty ? nil : trimmedNotes
+        chat.updatedAt = Date()
+        try store.save(chat: chat)
     }
 
     func factsList() -> [(String, String)] {
@@ -1222,6 +1490,7 @@ final class ChatAgent {
     }
 
     private func executeModelLoop(
+        client: any LLMClient,
         messages: [Message],
         apiKey: String,
         modelName: String,
@@ -1614,7 +1883,10 @@ final class ChatAgent {
         let entry = AgentLogEntry(
             turnNumber: state.turnNumber,
             metrics: metrics,
-            systemInstructionTokens: metrics.systemTokens
+            systemInstructionTokens: metrics.systemTokens,
+            generationBackend: lastGenerationRuntimeForLogging?.backend.rawValue,
+            provider: lastGenerationRuntimeForLogging?.providerKind.rawValue,
+            endpoint: lastGenerationRuntimeForLogging?.endpointDescription
         )
 
         if AppSettings.verboseLogging() {
@@ -1688,15 +1960,15 @@ final class ChatAgent {
 
     private func retrieveKnowledgeBaseContext(
         for query: String,
-        apiKey: String,
-        modelName: String
-    ) async -> (context: String?, debugSnapshot: ChatRAGDebugSnapshot?) {
-        guard chat.isRAGEnabled else { return (nil, nil) }
+        generationRuntime: GenerationRuntime
+    ) async -> RAGContextPayload {
+        guard chat.isRAGEnabled else {
+            return RAGContextPayload(context: nil, debugSnapshot: nil, response: nil, retrievalLatencyMs: 0)
+        }
 
         let rewriteResolution = await resolveRAGRewrite(
             originalQuery: query,
-            apiKey: apiKey,
-            modelName: modelName
+            generationRuntime: generationRuntime
         )
         let request = RAGSearchRequest(
             query: rewriteResolution.retrievalQuery,
@@ -1719,12 +1991,14 @@ final class ChatAgent {
             """
         )
 
+        let retrievalStarted = DispatchTime.now().uptimeNanoseconds
         do {
             let response = try await ragService.search(request: request)
-            let grounded = await RAGGroundedAnswerService(client: client).synthesize(
+            let retrievalLatencyMs = Int((DispatchTime.now().uptimeNanoseconds - retrievalStarted) / 1_000_000)
+            let grounded = await RAGGroundedAnswerService(client: generationRuntime.client).synthesize(
                 query: query,
                 response: response,
-                apiKey: apiKey
+                apiKey: generationRuntime.apiKey
             )
 
             let formatted = RAGContextFormatter.format(
@@ -1753,7 +2027,9 @@ final class ChatAgent {
                 sources: grounded.sources,
                 quotes: grounded.quotes,
                 isInsufficientContext: response.isInsufficientContext,
-                groundingValidationIssues: grounded.validationIssues
+                groundingValidationIssues: grounded.validationIssues,
+                generationBackend: generationRuntime.backend,
+                generationModel: generationRuntime.modelName
             )
             if let formatted {
                 let previewTitles = response.results.prefix(3).map { summarizeForLog($0.title.isEmpty ? $0.section : $0.title) }
@@ -1777,7 +2053,12 @@ final class ChatAgent {
             if !grounded.validationIssues.isEmpty {
                 verboseLog("🧠 rag_grounding_invalid issues=\(grounded.validationIssues.joined(separator: " | "))")
             }
-            return (formatted, snapshot)
+            return RAGContextPayload(
+                context: formatted,
+                debugSnapshot: snapshot,
+                response: response,
+                retrievalLatencyMs: retrievalLatencyMs
+            )
         } catch {
             verboseLog("🧠 rag_search_failed=\(error.localizedDescription)")
             let snapshot = ChatRAGDebugSnapshot(
@@ -1790,16 +2071,23 @@ final class ChatAgent {
                 rewriteErrorDescription: rewriteResolution.rewriteErrorDescription,
                 retrieval: nil,
                 resultCount: 0,
-                results: []
+                results: [],
+                generationBackend: generationRuntime.backend,
+                generationModel: generationRuntime.modelName
             )
-            return (nil, snapshot)
+            let retrievalLatencyMs = Int((DispatchTime.now().uptimeNanoseconds - retrievalStarted) / 1_000_000)
+            return RAGContextPayload(
+                context: nil,
+                debugSnapshot: snapshot,
+                response: nil,
+                retrievalLatencyMs: retrievalLatencyMs
+            )
         }
     }
 
     private func resolveRAGRewrite(
         originalQuery: String,
-        apiKey: String,
-        modelName: String
+        generationRuntime: GenerationRuntime
     ) async -> RAGRewriteResolution {
         switch chat.ragSettings.rewriteMode {
         case .off:
@@ -1825,10 +2113,10 @@ final class ChatAgent {
         case .clientLLM:
             verboseLog("🧠 rag_rewrite_start mode=client_llm original=\"\(summarizeForLog(originalQuery))\"")
             do {
-                let rewrittenQuery = try await ragQueryRewriteService.rewrite(
+                let rewrittenQuery = try await RAGQueryRewriteService(client: generationRuntime.client).rewrite(
                     query: originalQuery,
-                    apiKey: apiKey,
-                    model: modelName
+                    apiKey: generationRuntime.apiKey ?? "",
+                    model: generationRuntime.modelName
                 )
                 verboseLog("🧠 rag_rewrite_success rewritten=\"\(summarizeForLog(rewrittenQuery))\"")
                 return RAGRewriteResolution(
@@ -1895,6 +2183,51 @@ final class ChatAgent {
         case .clientLLM:
             return resolution.rewrittenQuery == nil ? .none : .clientLLM
         }
+    }
+
+    private func syncChatStateFromStore() {
+        guard let latest = try? store.loadChat(id: chat.id) else { return }
+        chat = migrateLegacyRAGBackendIfNeeded(latest)
+    }
+
+    private func logGenerationRoute(
+        scope: String,
+        runtime: GenerationRuntime,
+        extra: String? = nil
+    ) {
+        let suffix = extra.map { " \($0)" } ?? ""
+        verboseLog(
+            "🧠 generation_route scope=\(scope) backend=\(runtime.backend.rawValue) provider=\(runtime.providerKind.rawValue) service=\(runtime.serviceName) model=\(runtime.modelName) endpoint=\(runtime.endpointDescription)\(suffix)"
+        )
+    }
+
+    private func validateGenerationRuntime(_ runtime: GenerationRuntime) throws {
+        guard runtime.providerKind == .localHTTP else { return }
+        guard runtime.endpointDescription != "<invalid local endpoint>" else {
+            throw OpenAIClientError.apiError("Local LLM endpoint is invalid. Check the Custom HTTP base URL in Settings.")
+        }
+    }
+
+    private func migrateLegacyRAGBackendIfNeeded(_ loadedChat: Chat) -> Chat {
+        guard loadedChat.isRAGEnabled else { return loadedChat }
+        guard loadedChat.ragSettings.generationBackend == .cloud else { return loadedChat }
+        guard AppSettings.llmProviderKind() == .localHTTP else { return loadedChat }
+        let hasRAGHistory = loadedChat.lastRAGDebugSnapshot != nil || !loadedChat.ragComparisonRuns.isEmpty
+        guard !hasRAGHistory else {
+            verboseLog("🧠 rag_backend_preserved chat_backend=cloud reason=existing_rag_history global_provider=localHTTP")
+            return loadedChat
+        }
+
+        var migrated = loadedChat
+        migrated.ragSettings = ChatRAGSettings(
+            rewriteMode: loadedChat.ragSettings.rewriteMode,
+            useRelevanceFilter: loadedChat.ragSettings.useRelevanceFilter,
+            generationBackend: .local
+        )
+        migrated.updatedAt = Date()
+        try? store.save(chat: migrated)
+        verboseLog("🧠 rag_backend_migrated from=cloud to=local reason=global_provider_localHTTP")
+        return migrated
     }
 
     private func verboseLog(_ text: String) {

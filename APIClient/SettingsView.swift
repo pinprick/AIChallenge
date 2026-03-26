@@ -84,7 +84,7 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    Text("Use either a host URL or an exact endpoint, for example: http://localhost:11434, http://localhost:11434/api/generate, or https://llm.example.com/v1/chat/completions.")
+                    Text("Use either a host URL or an exact endpoint. Default local setup: http://127.0.0.1:11434 with model llama3.2:3b. Also supported: /api/generate or /v1/chat/completions endpoints.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -358,6 +358,10 @@ struct SettingsView: View {
                 Stepper("Structured overlap: \(ragStructuredBuildOverlap)", value: $ragStructuredBuildOverlap, in: 0...5_000, step: 8)
 
                 Text("These defaults are used by RAG Debug Tools when building fixed or structured indexes.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                Text("Generation backend for a specific RAG chat is selected in Chat Memory. Local generation uses the Custom HTTP provider settings above.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 

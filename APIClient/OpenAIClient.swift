@@ -614,7 +614,7 @@ struct OpenAIClient: LLMClient {
         }
 
         let modelDisplayName = OpenAIModel(rawValue: modelId)?.displayName ?? modelId
-        print("🧠 OpenAI model: \(modelId) (\(modelDisplayName))")
+        debugLog("request model=\(modelId) (\(modelDisplayName)) endpoint=https://api.openai.com/v1/responses")
 
         let body = OpenAIRequest(
             model: modelId,
@@ -641,6 +641,11 @@ struct OpenAIClient: LLMClient {
         }
 
         return try JSONDecoder().decode(APIResponsePayload.self, from: data)
+    }
+
+    private func debugLog(_ message: String) {
+        guard AppSettings.verboseLogging() else { return }
+        print("🧠 OpenAI \(message)")
     }
 
     static func makeAPIInputMessages(from messages: [Message]) -> [APIInputMessage] {

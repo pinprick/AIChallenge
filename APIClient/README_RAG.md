@@ -1,6 +1,6 @@
 # RAG Integration
 
-This document describes how Retrieval-Augmented Generation (RAG) is integrated into the iOS app and how to run the local Python RAG server.
+This document describes how Retrieval-Augmented Generation (RAG) is integrated into the iOS app, how local versus cloud generation works, and how to run the local Python RAG server.
 
 ## Overview
 
@@ -11,9 +11,12 @@ The app integrates with a local FastAPI RAG server in the sibling `rag/` project
 - embeddings
 - FAISS index storage
 - retrieval
-- grounded answer generation
+- retrieval and retrieval debug
 
-The iOS app does not build embeddings or indexes locally. It calls the server, decodes the response, and uses retrieved chunks to enrich the LLM prompt when RAG is enabled for a chat.
+The iOS app does not build embeddings or indexes locally. It calls the server, decodes the response, and uses retrieved chunks to enrich the LLM prompt when RAG is enabled for a chat. Generation is then selected inside the app:
+
+- local retrieval + cloud generation
+- local retrieval + local generation
 
 The current grounded response contract from `POST /search` includes:
 
@@ -82,9 +85,11 @@ uv pip install -r requirements.txt
 uv run uvicorn app.main:app --reload --port 8001
 ```
 
-## Ollama Requirements
+## Local Models
 
-The server expects Ollama to be running locally and uses:
+For fully local RAG you need a local embeddings model for the RAG server and a local generation model exposed over HTTP.
+
+Recommended local setup:
 
 - embeddings model: `nomic-embed-text`
 - generation model: `llama3.2:3b`
@@ -94,6 +99,12 @@ Install them with:
 ```bash
 ollama pull nomic-embed-text
 ollama pull llama3.2:3b
+```
+
+Start the local inference server:
+
+```bash
+ollama serve
 ```
 
 ## First-Time Setup
@@ -204,6 +215,8 @@ The chat model stores:
 - `isRAGEnabled: Bool`
 - `lastRAGContext: String?`
 - `lastRAGDebugSnapshot: ChatRAGDebugSnapshot?`
+- `ragSettings.generationBackend`
+- `ragComparisonRuns: [RAGComparisonRun]`
 
 The toggle lives in:
 
@@ -215,10 +228,18 @@ The toggle lives in:
 When enabled, the chat screen shows:
 
 - a small `RAG enabled` badge
+- the active generation label (`Cloud Gen` or `Fully Local`)
 - the latest grounded answer card
 - grounded sources
 - collapsible grounded quotes
 - insufficient-context messaging when applicable
+
+The generation backend switch lives in:
+
+- chat screen
+- toolbar button `Memory`
+- section `Knowledge Base`
+- picker `Generation Backend`
 
 ## Prompt Integration
 
@@ -232,8 +253,11 @@ Current chat flow:
 4. retrieved `results` are passed through `RAGContextFormatter`
 5. the formatter builds a separate prompt block from retrieved chunks
 6. `PromptAssembler` inserts that block as `Knowledge Base Context`
-7. grounded answer fields are stored in `lastRAGDebugSnapshot`
-8. the rest of the prompt pipeline stays unchanged
+7. `ChatRAGSettings.generationBackend` selects the generation client:
+   - `cloud` uses the existing OpenAI flow
+   - `local` uses `LocalLLMClient` through the shared `LLMClient` abstraction
+8. grounded answer fields plus generation metadata are stored in `lastRAGDebugSnapshot`
+9. the rest of the prompt pipeline stays unchanged
 
 The app does not directly inject `answer`, `sources`, or `quotes` into the model output path. Those fields are used for inspection, grounding visibility, and debug UX.
 
@@ -249,6 +273,46 @@ This logic lives in:
 
 - `RAGContextFormatter.swift`
 
+## Fully Local Mode
+
+To run the app without cloud generation:
+
+1. start the local RAG server on `http://127.0.0.1:8001`
+2. start the local LLM server on `http://127.0.0.1:11434`
+3. in `Settings`, configure the `Custom HTTP` provider:
+   - base URL: `http://127.0.0.1:11434`
+   - model: `llama3.2:3b` or another locally served model
+4. open a chat and go to `Memory`
+5. enable `Use RAG`
+6. select `Generation Backend -> Local Generation`
+
+In this mode:
+
+- retrieval remains local
+- generation remains local
+- cloud credentials are not required
+- cloud failures do not affect the fully local flow
+
+## Compare Local vs Cloud
+
+The existing chat `Compare` screen now includes `Run Local vs Cloud RAG`.
+
+Each run:
+
+1. performs retrieval once
+2. reuses the same retrieved context for both generations
+3. executes:
+   - local retrieval + local generation
+   - local retrieval + cloud generation
+4. stores:
+   - both answers
+   - retrieval latency
+   - generation latency
+   - total pipeline latency
+   - success or failure
+   - error summary
+   - optional manual preferred answer and notes
+
 ## Error Handling
 
 RAG failures should not break the normal chat flow.
@@ -260,6 +324,8 @@ Current behavior:
 - non-200 response -> `RAGServiceError.serverError`
 - timeout / transport failure -> `RAGServiceError.transport`
 - decode failure -> `RAGServiceError.decodingFailed`
+- local generation timeout / connection / decode issues -> surfaced as readable `OpenAIClientError.apiError`
+- missing cloud API key only breaks the cloud branch; it does not block fully local mode
 
 In the chat pipeline:
 
@@ -272,6 +338,13 @@ In the grounded response path:
 - the client accepts grounded fields when present
 - the client still decodes old `results`-only responses
 - the client performs lightweight validation for debug display
+
+## Current Limitations
+
+- local HTTP generation does not support tool-calling in the current implementation
+- remote token counting is not available for local HTTP providers
+- local grounded-answer synthesis falls back to plain JSON prompting when strict structured output is unavailable
+- answer quality comparison is manual in the UI rather than an automatic AI judge
 
 ## Debug Screen Structure
 

@@ -806,9 +806,11 @@ struct ChatDetailView: View {
 
     private var ragStatusText: String {
         guard let agent else { return "RAG enabled for this chat" }
+        let backend = agent.generationBackendTitle
+        let model = agent.generationModelName
         let rewrite = "Rewrite \(agent.ragSettings.rewriteMode.title)"
         let filter = agent.ragSettings.useRelevanceFilter ? "Filter on" : "Filter off"
-        return "RAG enabled • \(rewrite) • \(filter)"
+        return "RAG enabled • \(backend) • \(model) • \(rewrite) • \(filter)"
     }
 
     private func pauseTask() {

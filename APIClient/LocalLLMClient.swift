@@ -97,12 +97,15 @@ struct LocalLLMClient: LLMClient {
             maxTokens: request.options.maxOutputTokens
         )
 
+        debugLog("request model=\(model) messages=\(messages.count) endpoint=\(configuration.baseURL?.absoluteString ?? "nil")")
         let payload = try await performChatRequest(body: body, apiKey: request.apiKey)
         let text = extractText(from: payload)
         guard !text.isEmpty else {
+            debugLog("response missing_output")
             throw OpenAIClientError.missingOutput
         }
 
+        debugLog("response ok chars=\(text.count) input_tokens=\(payload.usage?.inputTokens ?? 0) output_tokens=\(payload.usage?.outputTokens ?? 0)")
         return LLMResponse(
             text: applyStopMarkerIfNeeded(text, marker: request.options.stopMarker),
             usage: LLMUsage(
@@ -254,6 +257,7 @@ struct LocalLLMClient: LLMClient {
                 let message = String(data: data, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallback = "HTTP \(httpResponse.statusCode)"
+                debugLog("response error status=\(httpResponse.statusCode) body=\(message ?? "<empty>")")
                 throw OpenAIClientError.apiError(message?.isEmpty == false ? "\(fallback): \(message!)" : fallback)
             }
 
@@ -262,12 +266,19 @@ struct LocalLLMClient: LLMClient {
             } catch {
                 let raw = String(data: data, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? "<empty>"
+                debugLog("decode_failed body=\(raw)")
                 throw OpenAIClientError.apiError("Failed to decode local LLM response: \(raw)")
             }
         } catch let error as OpenAIClientError {
             throw error
         } catch {
+            debugLog("transport_failed error=\(error.localizedDescription)")
             throw OpenAIClientError.apiError(error.localizedDescription)
         }
+    }
+
+    private func debugLog(_ message: String) {
+        guard AppSettings.verboseLogging() else { return }
+        print("🧠 LocalLLM \(message)")
     }
 }

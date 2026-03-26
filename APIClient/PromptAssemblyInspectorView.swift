@@ -16,6 +16,8 @@ struct PromptAssemblyInspectorView: View {
 
             if let ragDebugSnapshot {
                 Section("RAG Retrieval") {
+                    row("Generation backend", ragDebugSnapshot.generationBackend?.title ?? "—")
+                    row("Generation model", ragDebugSnapshot.generationModel ?? "—")
                     row("Original query", ragDebugSnapshot.originalQuery ?? "—")
                     row("Rewrite mode", ragDebugSnapshot.rewriteMode.title)
                     row("Rewrite source", ragDebugSnapshot.rewriteSource.title)

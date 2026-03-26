@@ -22,7 +22,7 @@ struct RAGGroundedAnswerService {
     func synthesize(
         query: String,
         response: RAGSearchResponse,
-        apiKey: String
+        apiKey: String?
     ) async -> RAGGroundedAnswerResult {
         if response.isInsufficientContext || response.results.isEmpty {
             let reason: String
@@ -46,22 +46,37 @@ struct RAGGroundedAnswerService {
 
         let payload: RAGGroundedAnswerPayload
         do {
-            let jsonText = try await client.sendMessage(
-                input: groundedPrompt(query: query, response: response),
-                apiKey: apiKey,
-                options: Options(
-                    format: .jsonSchema(
-                        name: "grounded_rag_answer",
-                        schema: groundedSchema(),
-                        strict: true
-                    ),
-                    maxOutputTokens: AppSettings.maxOutputTokens(),
-                    instructions: groundedInstructions(),
-                    temperature: 0
+            let responseText: String
+            if client.capabilities.supportsStructuredOutput {
+                responseText = try await client.sendMessage(
+                    input: groundedPrompt(query: query, response: response),
+                    apiKey: apiKey,
+                    options: Options(
+                        format: .jsonSchema(
+                            name: "grounded_rag_answer",
+                            schema: groundedSchema(),
+                            strict: true
+                        ),
+                        maxOutputTokens: AppSettings.maxOutputTokens(),
+                        instructions: groundedInstructions(),
+                        temperature: 0
+                    )
                 )
-            )
+            } else {
+                responseText = try await client.sendMessage(
+                    input: groundedPrompt(query: query, response: response),
+                    apiKey: apiKey,
+                    options: Options(
+                        format: .plainText,
+                        maxOutputTokens: AppSettings.maxOutputTokens(),
+                        instructions: groundedInstructions() + "\nReturn only compact JSON: {\"answer\":\"...\"}",
+                        temperature: 0
+                    )
+                )
+            }
 
-            let data = Data(jsonText.utf8)
+            let normalized = normalizeJSONString(responseText)
+            let data = Data(normalized.utf8)
             let decoder = JSONDecoder()
             payload = try decoder.decode(RAGGroundedAnswerPayload.self, from: data)
         } catch {
@@ -178,5 +193,16 @@ struct RAGGroundedAnswerService {
                 .string("answer")
             ])
         ])
+    }
+
+    private func normalizeJSONString(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("```") else { return trimmed }
+
+        let withoutFences = trimmed
+            .replacingOccurrences(of: "```json", with: "")
+            .replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return withoutFences
     }
 }

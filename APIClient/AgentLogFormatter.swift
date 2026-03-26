@@ -4,6 +4,9 @@ struct AgentLogEntry {
     let turnNumber: Int
     let metrics: TurnMetrics
     let systemInstructionTokens: Int?
+    let generationBackend: String?
+    let provider: String?
+    let endpoint: String?
 }
 
 struct AgentLogFormatter {
@@ -11,7 +14,10 @@ struct AgentLogFormatter {
         let metrics = entry.metrics
         let costText = currency(metrics.costTotal)
         let systemText = entry.systemInstructionTokens.map(String.init) ?? "unknown"
-        return "🧠 Agent model=\(metrics.modelName) preflight_user_tokens=\(metrics.userMessageTokens) preflight_history_tokens=\(metrics.historyTokens) preflight_system_tokens=\(systemText) preflight_planned_input=\(metrics.plannedInputTokens) usage_input=\(metrics.requestInputTokens) usage_output=\(metrics.responseOutputTokens) cost_total_usd=\(costText)"
+        let backendText = entry.generationBackend ?? "unknown"
+        let providerText = entry.provider ?? "unknown"
+        let endpointText = entry.endpoint ?? "unknown"
+        return "🧠 Agent backend=\(backendText) provider=\(providerText) model=\(metrics.modelName) endpoint=\(endpointText) preflight_user_tokens=\(metrics.userMessageTokens) preflight_history_tokens=\(metrics.historyTokens) preflight_system_tokens=\(systemText) preflight_planned_input=\(metrics.plannedInputTokens) usage_input=\(metrics.requestInputTokens) usage_output=\(metrics.responseOutputTokens) cost_total_usd=\(costText)"
     }
 
     static func verboseBlock(_ entry: AgentLogEntry) -> String {
@@ -21,6 +27,9 @@ struct AgentLogFormatter {
         return """
 ────────────────────────────────────────
 🧠 LLM TURN #\(entry.turnNumber) | model: \(metrics.modelName)
+Backend:            \(entry.generationBackend ?? "unknown")
+Provider:           \(entry.provider ?? "unknown")
+Endpoint:           \(entry.endpoint ?? "unknown")
 ────────────────────────────────────────
 User tokens:        \(metrics.userMessageTokens)
 History tokens:     \(metrics.historyTokens)

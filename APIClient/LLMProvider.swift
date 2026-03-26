@@ -240,6 +240,9 @@ final class AppLLMClient: LLMClient {
     func send(request: LLMRequest) async throws -> LLMResponse {
         let configuration = configurationProvider()
         let client = factory.makeClient(configuration: configuration)
+        debugLog(
+            "send provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration))"
+        )
         let resolvedRequest = LLMRequest(
             model: request.model.isEmpty ? configuration.model : request.model,
             input: request.input,
@@ -252,6 +255,9 @@ final class AppLLMClient: LLMClient {
     func sendTools(request: LLMToolRequest) async throws -> LLMToolResponse {
         let configuration = configurationProvider()
         let client = factory.makeClient(configuration: configuration)
+        debugLog(
+            "send_tools provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration))"
+        )
         let resolvedRequest = LLMToolRequest(
             model: request.model.isEmpty ? configuration.model : request.model,
             input: request.input,
@@ -266,6 +272,9 @@ final class AppLLMClient: LLMClient {
     func countInputTokens(request: LLMTokenCountRequest) async throws -> Int {
         let configuration = configurationProvider()
         let client = factory.makeClient(configuration: configuration)
+        debugLog(
+            "count_tokens provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration))"
+        )
         let resolvedRequest = LLMTokenCountRequest(
             model: request.model.isEmpty ? configuration.model : request.model,
             input: request.input,
@@ -277,6 +286,29 @@ final class AppLLMClient: LLMClient {
 
     private func resolvedClient() -> any LLMClient {
         factory.makeClient(configuration: configurationProvider())
+    }
+
+    private func serviceName(for provider: LLMProviderKind) -> String {
+        switch provider {
+        case .openAI:
+            return "OpenAIClient"
+        case .localHTTP:
+            return "LocalLLMClient"
+        }
+    }
+
+    private func endpointDescription(for configuration: LLMEndpointConfiguration) -> String {
+        switch configuration.providerKind {
+        case .openAI:
+            return "https://api.openai.com/v1/responses"
+        case .localHTTP:
+            return configuration.baseURL?.absoluteString ?? "<invalid local endpoint>"
+        }
+    }
+
+    private func debugLog(_ message: String) {
+        guard AppSettings.verboseLogging() else { return }
+        print("🧠 AppLLMClient \(message)")
     }
 }
 

@@ -197,7 +197,7 @@ struct AppSettings {
                 return legacy
             }
 
-            return ""
+            return "llama3.2:3b"
         }
     }
 
@@ -221,7 +221,9 @@ struct AppSettings {
     }
 
     static func customLLMBaseURLString() -> String {
-        defaults.string(forKey: Keys.llmCustomBaseURL) ?? ""
+        let stored = defaults.string(forKey: Keys.llmCustomBaseURL)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return stored.isEmpty ? "http://127.0.0.1:11434" : stored
     }
 
     static func setCustomLLMBaseURLString(_ value: String) {
@@ -245,9 +247,8 @@ struct AppSettings {
         defaults.set(max(10, timeout), forKey: Keys.llmProviderTimeout)
     }
 
-    static func activeLLMConfiguration(apiKey: String?) -> LLMEndpointConfiguration {
-        let provider = llmProviderKind()
-        let model = activeLLMModel()
+    static func configuration(for provider: LLMProviderKind, apiKey: String?) -> LLMEndpointConfiguration {
+        let model = model(for: provider)
         let timeout = llmProviderTimeout()
 
         switch provider {
@@ -269,6 +270,10 @@ struct AppSettings {
                 timeout: timeout
             )
         }
+    }
+
+    static func activeLLMConfiguration(apiKey: String?) -> LLMEndpointConfiguration {
+        configuration(for: llmProviderKind(), apiKey: apiKey)
     }
 
     static func outputFormat() -> OutputFormat {

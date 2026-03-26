@@ -38,16 +38,139 @@ enum ChatRAGRewriteSource: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum RAGGenerationBackend: String, Codable, CaseIterable, Identifiable {
+    case cloud
+    case local
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .cloud:
+            return "Cloud Generation"
+        case .local:
+            return "Local Generation"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .cloud:
+            return "Cloud Gen"
+        case .local:
+            return "Fully Local"
+        }
+    }
+
+    var providerKind: LLMProviderKind {
+        switch self {
+        case .cloud:
+            return .openAI
+        case .local:
+            return .localHTTP
+        }
+    }
+}
+
+struct RAGComparisonAttempt: Codable, Identifiable {
+    let id: UUID
+    let backend: RAGGenerationBackend
+    let model: String
+    let answer: String?
+    let generationLatencyMs: Int
+    let pipelineLatencyMs: Int
+    let inputTokens: Int
+    let outputTokens: Int
+    let totalTokens: Int
+    let succeeded: Bool
+    let errorSummary: String?
+    let emptyResponse: Bool
+
+    init(
+        id: UUID = UUID(),
+        backend: RAGGenerationBackend,
+        model: String,
+        answer: String?,
+        generationLatencyMs: Int,
+        pipelineLatencyMs: Int,
+        inputTokens: Int,
+        outputTokens: Int,
+        totalTokens: Int,
+        succeeded: Bool,
+        errorSummary: String? = nil,
+        emptyResponse: Bool = false
+    ) {
+        self.id = id
+        self.backend = backend
+        self.model = model
+        self.answer = answer
+        self.generationLatencyMs = generationLatencyMs
+        self.pipelineLatencyMs = pipelineLatencyMs
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.totalTokens = totalTokens
+        self.succeeded = succeeded
+        self.errorSummary = errorSummary
+        self.emptyResponse = emptyResponse
+    }
+}
+
+struct RAGComparisonRun: Codable, Identifiable {
+    let id: UUID
+    let chatId: UUID
+    let query: String
+    let retrievalQuery: String?
+    let rewrittenQuery: String?
+    let generationContext: String?
+    let retrievalLatencyMs: Int
+    let retrievalResultCount: Int
+    let attempts: [RAGComparisonAttempt]
+    let createdAt: Date
+    var preferredBackend: RAGGenerationBackend?
+    var notes: String?
+
+    init(
+        id: UUID = UUID(),
+        chatId: UUID,
+        query: String,
+        retrievalQuery: String?,
+        rewrittenQuery: String?,
+        generationContext: String?,
+        retrievalLatencyMs: Int,
+        retrievalResultCount: Int,
+        attempts: [RAGComparisonAttempt],
+        createdAt: Date = Date(),
+        preferredBackend: RAGGenerationBackend? = nil,
+        notes: String? = nil
+    ) {
+        self.id = id
+        self.chatId = chatId
+        self.query = query
+        self.retrievalQuery = retrievalQuery
+        self.rewrittenQuery = rewrittenQuery
+        self.generationContext = generationContext
+        self.retrievalLatencyMs = retrievalLatencyMs
+        self.retrievalResultCount = retrievalResultCount
+        self.attempts = attempts
+        self.createdAt = createdAt
+        self.preferredBackend = preferredBackend
+        self.notes = notes
+    }
+}
+
 struct ChatRAGSettings: Codable {
     var rewriteMode: ChatRAGRewriteMode
     var useRelevanceFilter: Bool
+    var generationBackend: RAGGenerationBackend
 
     init(
         rewriteMode: ChatRAGRewriteMode = .off,
-        useRelevanceFilter: Bool = false
+        useRelevanceFilter: Bool = false,
+        generationBackend: RAGGenerationBackend = .cloud
     ) {
         self.rewriteMode = rewriteMode
         self.useRelevanceFilter = useRelevanceFilter
+        self.generationBackend = generationBackend
     }
 
     var useQueryRewrite: Bool {
@@ -58,6 +181,7 @@ struct ChatRAGSettings: Codable {
         case rewriteMode
         case useQueryRewrite
         case useRelevanceFilter
+        case generationBackend
     }
 
     init(from decoder: Decoder) throws {
@@ -69,12 +193,14 @@ struct ChatRAGSettings: Codable {
             self.rewriteMode = legacyUseQueryRewrite ? .server : .off
         }
         self.useRelevanceFilter = try container.decodeIfPresent(Bool.self, forKey: .useRelevanceFilter) ?? false
+        self.generationBackend = try container.decodeIfPresent(RAGGenerationBackend.self, forKey: .generationBackend) ?? .cloud
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(rewriteMode, forKey: .rewriteMode)
         try container.encode(useRelevanceFilter, forKey: .useRelevanceFilter)
+        try container.encode(generationBackend, forKey: .generationBackend)
     }
 }
 
@@ -94,6 +220,8 @@ struct ChatRAGDebugSnapshot: Codable {
     var quotes: [RAGGroundedQuote]
     var isInsufficientContext: Bool
     var groundingValidationIssues: [String]
+    var generationBackend: RAGGenerationBackend?
+    var generationModel: String?
 
     init(
         originalQuery: String? = nil,
@@ -110,7 +238,9 @@ struct ChatRAGDebugSnapshot: Codable {
         sources: [RAGGroundedSource] = [],
         quotes: [RAGGroundedQuote] = [],
         isInsufficientContext: Bool = false,
-        groundingValidationIssues: [String] = []
+        groundingValidationIssues: [String] = [],
+        generationBackend: RAGGenerationBackend? = nil,
+        generationModel: String? = nil
     ) {
         self.originalQuery = originalQuery
         self.retrievalQuery = retrievalQuery
@@ -127,6 +257,8 @@ struct ChatRAGDebugSnapshot: Codable {
         self.quotes = quotes
         self.isInsufficientContext = isInsufficientContext
         self.groundingValidationIssues = groundingValidationIssues
+        self.generationBackend = generationBackend
+        self.generationModel = generationModel
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -145,6 +277,8 @@ struct ChatRAGDebugSnapshot: Codable {
         case quotes
         case isInsufficientContext
         case groundingValidationIssues
+        case generationBackend
+        case generationModel
     }
 
     init(from decoder: Decoder) throws {
@@ -164,6 +298,8 @@ struct ChatRAGDebugSnapshot: Codable {
         quotes = try container.decodeIfPresent([RAGGroundedQuote].self, forKey: .quotes) ?? []
         isInsufficientContext = try container.decodeIfPresent(Bool.self, forKey: .isInsufficientContext) ?? false
         groundingValidationIssues = try container.decodeIfPresent([String].self, forKey: .groundingValidationIssues) ?? []
+        generationBackend = try container.decodeIfPresent(RAGGenerationBackend.self, forKey: .generationBackend)
+        generationModel = try container.decodeIfPresent(String.self, forKey: .generationModel)
     }
 }
 
@@ -197,6 +333,7 @@ struct Chat: Codable, Identifiable {
     var ragSettings: ChatRAGSettings
     var lastRAGContext: String?
     var lastRAGDebugSnapshot: ChatRAGDebugSnapshot?
+    var ragComparisonRuns: [RAGComparisonRun]
     let createdAt: Date
     var updatedAt: Date
 
@@ -230,6 +367,7 @@ struct Chat: Codable, Identifiable {
         ragSettings: ChatRAGSettings = ChatRAGSettings(),
         lastRAGContext: String? = nil,
         lastRAGDebugSnapshot: ChatRAGDebugSnapshot? = nil,
+        ragComparisonRuns: [RAGComparisonRun] = [],
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -262,6 +400,7 @@ struct Chat: Codable, Identifiable {
         self.ragSettings = ragSettings
         self.lastRAGContext = lastRAGContext
         self.lastRAGDebugSnapshot = lastRAGDebugSnapshot
+        self.ragComparisonRuns = ragComparisonRuns
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -296,6 +435,7 @@ struct Chat: Codable, Identifiable {
         case ragSettings
         case lastRAGContext
         case lastRAGDebugSnapshot
+        case ragComparisonRuns
         case createdAt
         case updatedAt
     }
@@ -332,6 +472,7 @@ struct Chat: Codable, Identifiable {
         ragSettings = try container.decodeIfPresent(ChatRAGSettings.self, forKey: .ragSettings) ?? ChatRAGSettings()
         lastRAGContext = try container.decodeIfPresent(String.self, forKey: .lastRAGContext)
         lastRAGDebugSnapshot = try container.decodeIfPresent(ChatRAGDebugSnapshot.self, forKey: .lastRAGDebugSnapshot)
+        ragComparisonRuns = try container.decodeIfPresent([RAGComparisonRun].self, forKey: .ragComparisonRuns) ?? []
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
     }
