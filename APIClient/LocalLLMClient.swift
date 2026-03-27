@@ -1,8 +1,127 @@
 import Foundation
 
+struct OllamaRequestMapper {
+    struct Message: Encodable {
+        let role: String
+        let content: String
+    }
+
+    struct Options: Encodable {
+        let temperature: Double?
+        let numPredict: Int?
+        let topK: Int?
+        let topP: Double?
+        let repeatPenalty: Double?
+        let numCtx: Int?
+
+        enum CodingKeys: String, CodingKey {
+            case temperature
+            case numPredict = "num_predict"
+            case topK = "top_k"
+            case topP = "top_p"
+            case repeatPenalty = "repeat_penalty"
+            case numCtx = "num_ctx"
+        }
+    }
+
+    struct ChatBody: Encodable {
+        let model: String
+        let messages: [Message]
+        let stream: Bool
+        let options: Options?
+    }
+
+    struct GenerateBody: Encodable {
+        let model: String
+        let prompt: String
+        let stream: Bool
+        let system: String?
+        let options: Options?
+    }
+
+    static func mapChat(model: String, messages: [Message], generation: LLMGenerationConfig) -> (ChatBody, String) {
+        let options = mapOptions(from: generation)
+        let summary = makeSummary(schema: "ollama.chat", messages: messages, generation: generation)
+        return (
+            ChatBody(model: model, messages: messages, stream: false, options: options),
+            summary
+        )
+    }
+
+    static func mapGenerate(
+        model: String,
+        messages: [Message],
+        instructions: String?,
+        generation: LLMGenerationConfig
+    ) -> (GenerateBody, String) {
+        let options = mapOptions(from: generation)
+        let summary = makeSummary(schema: "ollama.generate", messages: messages, generation: generation)
+        return (
+            GenerateBody(
+                model: model,
+                prompt: buildPrompt(from: messages),
+                stream: false,
+                system: instructions,
+                options: options
+            ),
+            summary
+        )
+    }
+
+    private static func mapOptions(from generation: LLMGenerationConfig) -> Options? {
+        let options = Options(
+            temperature: generation.temperature,
+            numPredict: generation.maxTokens,
+            topK: generation.topK,
+            topP: generation.topP,
+            repeatPenalty: generation.repeatPenalty,
+            numCtx: generation.contextWindow
+        )
+
+        if options.temperature == nil,
+           options.numPredict == nil,
+           options.topK == nil,
+           options.topP == nil,
+           options.repeatPenalty == nil,
+           options.numCtx == nil {
+            return nil
+        }
+        return options
+    }
+
+    private static func buildPrompt(from messages: [Message]) -> String {
+        messages.map { message in
+            let roleLabel: String
+            switch message.role {
+            case "system":
+                roleLabel = "System"
+            case "assistant":
+                roleLabel = "Assistant"
+            default:
+                roleLabel = "User"
+            }
+            return "\(roleLabel): \(message.content)"
+        }.joined(separator: "\n\n")
+    }
+
+    private static func makeSummary(schema: String, messages: [Message], generation: LLMGenerationConfig) -> String {
+        let roles = messages.map(\.role).joined(separator: ",")
+        let params = generation.summaryPairs()
+            .map { "\($0)=\($1)" }
+            .joined(separator: ", ")
+        return [
+            "schema=\(schema)",
+            "messages=\(messages.count)",
+            "roles=[\(roles)]",
+            params.isEmpty ? "generation=none" : "generation={\(params)}"
+        ].joined(separator: " ")
+    }
+}
+
 struct LocalLLMClient: LLMClient {
     private enum EndpointKind {
         case openAICompatible(URL)
+        case ollamaChat(URL)
         case ollamaGenerate(URL)
     }
 
@@ -17,6 +136,7 @@ struct LocalLLMClient: LLMClient {
         let systemPrompt: String?
         let temperature: Double?
         let maxTokens: Int?
+        let topP: Double?
 
         enum CodingKeys: String, CodingKey {
             case model
@@ -24,28 +144,15 @@ struct LocalLLMClient: LLMClient {
             case systemPrompt = "system_prompt"
             case temperature
             case maxTokens = "max_tokens"
-        }
-    }
-
-    private struct OllamaGenerateRequestBody: Encodable {
-        let model: String
-        let prompt: String
-        let stream: Bool
-        let system: String?
-        let options: OllamaOptions?
-
-        struct OllamaOptions: Encodable {
-            let temperature: Double?
-            let numPredict: Int?
-
-            enum CodingKeys: String, CodingKey {
-                case temperature
-                case numPredict = "num_predict"
-            }
+            case topP = "top_p"
         }
     }
 
     private struct ChatResponseBody: Decodable {
+        struct MessagePayload: Decodable {
+            let content: String?
+        }
+
         struct Usage: Decodable {
             let inputTokens: Int?
             let outputTokens: Int?
@@ -65,6 +172,7 @@ struct LocalLLMClient: LLMClient {
             let text: String?
         }
 
+        let message: MessagePayload?
         let output: String?
         let text: String?
         let response: String?
@@ -94,11 +202,11 @@ struct LocalLLMClient: LLMClient {
             messages: messages.map { ChatRequestBody.TransportMessage(role: $0.role.rawValue, content: $0.content) },
             systemPrompt: request.options.instructions,
             temperature: request.options.temperature,
-            maxTokens: request.options.maxOutputTokens
+            maxTokens: request.options.maxOutputTokens,
+            topP: request.options.topP
         )
 
-        debugLog("request model=\(model) messages=\(messages.count) endpoint=\(configuration.baseURL?.absoluteString ?? "nil")")
-        let payload = try await performChatRequest(body: body, apiKey: request.apiKey)
+        let payload = try await performChatRequest(body: body, generation: request.options.generation, apiKey: request.apiKey)
         let text = extractText(from: payload)
         guard !text.isEmpty else {
             debugLog("response missing_output")
@@ -137,28 +245,43 @@ struct LocalLLMClient: LLMClient {
         throw OpenAIClientError.apiError("Remote token counting is unavailable for the selected LLM provider.")
     }
 
-    private func performChatRequest(body: ChatRequestBody, apiKey: String?) async throws -> ChatResponseBody {
+    private func performChatRequest(
+        body: ChatRequestBody,
+        generation: LLMGenerationConfig,
+        apiKey: String?
+    ) async throws -> ChatResponseBody {
         let endpoint = try resolvedEndpoint()
         switch endpoint {
         case .openAICompatible(let url):
+            debugLog(
+                "request provider=localHTTP model=\(body.model) endpoint=\(url.absoluteString) schema=openai.chat messages=\(body.messages.count) generation={temperature=\(body.temperature.map { String(format: "%.2f", $0) } ?? "nil"), max_tokens=\(body.maxTokens.map(String.init) ?? "nil"), top_p=\(body.topP.map { String(format: "%.2f", $0) } ?? "nil")}"
+            )
             var request = makeRequest(url: url, apiKey: apiKey)
             request.httpBody = try JSONEncoder().encode(body)
             return try await decodeResponse(for: request)
-        case .ollamaGenerate(let url):
-            let prompt = makeOllamaPrompt(messages: body.messages)
-            let ollamaBody = OllamaGenerateRequestBody(
+        case .ollamaChat(let url):
+            let messages = body.messages.map { OllamaRequestMapper.Message(role: $0.role, content: $0.content) }
+            let mapped = OllamaRequestMapper.mapChat(
                 model: body.model,
-                prompt: prompt,
-                stream: false,
-                system: body.systemPrompt,
-                options: .init(
-                    temperature: body.temperature,
-                    numPredict: body.maxTokens
-                )
+                messages: messages,
+                generation: generation
             )
+            debugLog("request provider=localHTTP model=\(body.model) endpoint=\(url.absoluteString) \(mapped.1)")
+            var request = makeRequest(url: url, apiKey: apiKey)
+            request.httpBody = try JSONEncoder().encode(mapped.0)
+            return try await decodeResponse(for: request)
+        case .ollamaGenerate(let url):
+            let messages = body.messages.map { OllamaRequestMapper.Message(role: $0.role, content: $0.content) }
+            let mapped = OllamaRequestMapper.mapGenerate(
+                model: body.model,
+                messages: messages,
+                instructions: body.systemPrompt,
+                generation: generation
+            )
+            debugLog("request provider=localHTTP model=\(body.model) endpoint=\(url.absoluteString) \(mapped.1)")
 
             var request = makeRequest(url: url, apiKey: apiKey)
-            request.httpBody = try JSONEncoder().encode(ollamaBody)
+            request.httpBody = try JSONEncoder().encode(mapped.0)
             return try await decodeResponse(for: request)
         }
     }
@@ -183,6 +306,9 @@ struct LocalLLMClient: LLMClient {
         }
         if let response = payload.response?.trimmingCharacters(in: .whitespacesAndNewlines), !response.isEmpty {
             return response
+        }
+        if let content = payload.message?.content?.trimmingCharacters(in: .whitespacesAndNewlines), !content.isEmpty {
+            return content
         }
 
         let choices = payload.choices ?? []
@@ -214,27 +340,18 @@ struct LocalLLMClient: LLMClient {
         if normalizedPath == "api/generate" {
             return .ollamaGenerate(baseURL)
         }
+        if normalizedPath == "api/chat" {
+            return .ollamaChat(baseURL)
+        }
 
         if normalizedPath.isEmpty {
+            if baseURL.port == 11434 {
+                return .ollamaChat(baseURL.appending(path: "api/chat"))
+            }
             return .openAICompatible(baseURL.appending(path: "v1/chat/completions"))
         }
 
         return .openAICompatible(baseURL)
-    }
-
-    private func makeOllamaPrompt(messages: [ChatRequestBody.TransportMessage]) -> String {
-        messages.map { message in
-            let roleLabel: String
-            switch message.role {
-            case "system":
-                roleLabel = "System"
-            case "assistant":
-                roleLabel = "Assistant"
-            default:
-                roleLabel = "User"
-            }
-            return "\(roleLabel): \(message.content)"
-        }.joined(separator: "\n\n")
     }
 
     private func makeRequest(url: URL, apiKey: String?) -> URLRequest {

@@ -124,6 +124,10 @@ struct AppSettings {
         static let stopMarker = "app_stop_marker"
         static let instructionPreset = "llm_instruction_preset"
         static let temperature = "app_temperature"
+        static let topP = "app_top_p"
+        static let topK = "app_top_k"
+        static let repeatPenalty = "app_repeat_penalty"
+        static let generationContextWindow = "app_generation_context_window"
         static let tokenCounterMode = "app_token_counter_mode"
         static let overflowSendMode = "app_overflow_send_mode"
         static let verboseLogging = "app_verbose_logging"
@@ -361,6 +365,76 @@ struct AppSettings {
     static func setTemperature(_ temperature: Double) {
         let clamped = temperature.clamped(to: 0.0...2.0)
         defaults.set(clamped, forKey: Keys.temperature)
+    }
+
+    // MARK: - Advanced generation parameters
+
+    static func topP() -> Double? {
+        guard defaults.object(forKey: Keys.topP) != nil else { return nil }
+        let value = defaults.double(forKey: Keys.topP)
+        guard value > 0 else { return nil }
+        return value.clamped(to: 0.0...1.0)
+    }
+
+    static func setTopP(_ value: Double?) {
+        guard let value, value > 0 else {
+            defaults.removeObject(forKey: Keys.topP)
+            return
+        }
+        defaults.set(value.clamped(to: 0.0...1.0), forKey: Keys.topP)
+    }
+
+    static func topK() -> Int? {
+        guard defaults.object(forKey: Keys.topK) != nil else { return nil }
+        let value = defaults.integer(forKey: Keys.topK)
+        return value > 0 ? value : nil
+    }
+
+    static func setTopK(_ value: Int?) {
+        guard let value, value > 0 else {
+            defaults.removeObject(forKey: Keys.topK)
+            return
+        }
+        defaults.set(value, forKey: Keys.topK)
+    }
+
+    static func repeatPenalty() -> Double? {
+        guard defaults.object(forKey: Keys.repeatPenalty) != nil else { return nil }
+        let value = defaults.double(forKey: Keys.repeatPenalty)
+        return value > 0 ? value : nil
+    }
+
+    static func setRepeatPenalty(_ value: Double?) {
+        guard let value, value > 0 else {
+            defaults.removeObject(forKey: Keys.repeatPenalty)
+            return
+        }
+        defaults.set(value, forKey: Keys.repeatPenalty)
+    }
+
+    static func generationContextWindow() -> Int? {
+        guard defaults.object(forKey: Keys.generationContextWindow) != nil else { return nil }
+        let value = defaults.integer(forKey: Keys.generationContextWindow)
+        return value > 0 ? value : nil
+    }
+
+    static func setGenerationContextWindow(_ value: Int?) {
+        guard let value, value > 0 else {
+            defaults.removeObject(forKey: Keys.generationContextWindow)
+            return
+        }
+        defaults.set(value, forKey: Keys.generationContextWindow)
+    }
+
+    static func generationConfig() -> LLMGenerationConfig {
+        LLMGenerationConfig(
+            temperature: temperature(),
+            maxTokens: maxOutputTokens(),
+            topK: topK(),
+            topP: topP(),
+            repeatPenalty: repeatPenalty(),
+            contextWindow: generationContextWindow()
+        )
     }
 
     // MARK: - Token counter mode

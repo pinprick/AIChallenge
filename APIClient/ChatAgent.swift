@@ -1351,9 +1351,7 @@ final class ChatAgent {
     }
 
     private func buildOptionsFromSettings(for effectiveProfile: TaskProfile?) -> Options {
-        let maxTokens = AppSettings.maxOutputTokens()
         let stopMarker = AppSettings.stopMarker()
-        let temperature = AppSettings.temperature()
         let preset = AppSettings.instructionPreset().instructionsString
         let format: Options.Format = effectiveProfile == .schedule
             ? .jsonSchema(name: "schedule_response", schema: scheduleResponseSchema(), strict: true)
@@ -1361,10 +1359,9 @@ final class ChatAgent {
 
         return Options(
             format: format,
-            maxOutputTokens: maxTokens,
             stopMarker: stopMarker,
             instructions: preset,
-            temperature: temperature
+            generation: AppSettings.generationConfig()
         )
     }
 

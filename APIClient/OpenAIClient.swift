@@ -36,9 +36,13 @@ struct Options {
     }
 
     var format: Format = .plainText
+    var generation: LLMGenerationConfig
 
     /// Hard token budget for output (+ reasoning tokens for some models)
-    var maxOutputTokens: Int? = nil
+    var maxOutputTokens: Int? {
+        get { generation.maxTokens }
+        set { generation.maxTokens = newValue }
+    }
 
     /// “Stop sequence” emulation for Responses API:
     /// we instruct the model to end with this marker and then trim it client-side.
@@ -49,19 +53,248 @@ struct Options {
     var instructions: String? = nil
 
     /// Temperature for sampling (0.0 to 2.0).
-    var temperature: Double? = nil
+    var temperature: Double? {
+        get { generation.temperature }
+        set { generation.temperature = newValue }
+    }
+
+    var topK: Int? {
+        get { generation.topK }
+        set { generation.topK = newValue }
+    }
+
+    var topP: Double? {
+        get { generation.topP }
+        set { generation.topP = newValue }
+    }
+
+    var repeatPenalty: Double? {
+        get { generation.repeatPenalty }
+        set { generation.repeatPenalty = newValue }
+    }
+
+    var contextWindow: Int? {
+        get { generation.contextWindow }
+        set { generation.contextWindow = newValue }
+    }
 
     init(format: Format = .plainText,
          maxOutputTokens: Int? = nil,
          stopMarker: String? = nil,
          instructions: String? = nil,
-         temperature: Double? = nil) {
+         temperature: Double? = nil,
+         topK: Int? = nil,
+         topP: Double? = nil,
+         repeatPenalty: Double? = nil,
+         contextWindow: Int? = nil,
+         generation: LLMGenerationConfig? = nil) {
         self.format = format
-        self.maxOutputTokens = maxOutputTokens
         self.stopMarker = stopMarker
         self.instructions = instructions
-        self.temperature = temperature
+        self.generation = generation ?? LLMGenerationConfig(
+            temperature: temperature,
+            maxTokens: maxOutputTokens,
+            topK: topK,
+            topP: topP,
+            repeatPenalty: repeatPenalty,
+            contextWindow: contextWindow
+        )
     }
+}
+
+struct OpenAIRequestMapper {
+    struct TextConfig: Encodable {
+        let format: TextFormat?
+    }
+
+    struct TextFormat: Encodable {
+        let type: String
+        let name: String?
+        let schema: JSONValue?
+        let strict: Bool?
+
+        static func plainText() -> TextFormat {
+            TextFormat(type: "text", name: nil, schema: nil, strict: nil)
+        }
+
+        static func jsonSchema(name: String, schema: JSONValue, strict: Bool) -> TextFormat {
+            TextFormat(type: "json_schema", name: name, schema: schema, strict: strict)
+        }
+    }
+
+    struct OpenAIRequestBody: Encodable {
+        let model: String
+        let input: OpenAIResponsesInput
+        let previousResponseID: String?
+        let instructions: String?
+        let temperature: Double?
+        let topP: Double?
+        let maxOutputTokens: Int?
+        let text: TextConfig?
+        let tools: [OpenAIFunctionToolDefinition]?
+        let parallelToolCalls: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case model
+            case input
+            case previousResponseID = "previous_response_id"
+            case instructions
+            case temperature
+            case topP = "top_p"
+            case maxOutputTokens = "max_output_tokens"
+            case text
+            case tools
+            case parallelToolCalls = "parallel_tool_calls"
+        }
+    }
+
+    struct MappedRequest {
+        let body: OpenAIRequestBody
+        let summary: String
+    }
+
+    static func map(
+        model: String,
+        input: OpenAIResponsesInput,
+        previousResponseID: String?,
+        options: Options,
+        tools: [OpenAIFunctionToolDefinition]
+    ) -> MappedRequest {
+        let finalInput = applyStopMarker(options.stopMarker, to: input)
+
+        let textConfig: TextConfig?
+        switch options.format {
+        case .plainText:
+            textConfig = TextConfig(format: .plainText())
+        case .jsonSchema(let name, let schema, let strict):
+            textConfig = TextConfig(format: .jsonSchema(name: name, schema: schema, strict: strict))
+        }
+
+        let body = OpenAIRequestBody(
+            model: model,
+            input: finalInput,
+            previousResponseID: previousResponseID,
+            instructions: options.instructions,
+            temperature: options.temperature,
+            topP: options.topP,
+            maxOutputTokens: options.maxOutputTokens,
+            text: textConfig,
+            tools: tools.isEmpty ? nil : tools,
+            parallelToolCalls: tools.isEmpty ? nil : false
+        )
+
+        let summary = makeSummary(
+            input: finalInput,
+            instructions: options.instructions,
+            generation: options.generation,
+            toolsCount: tools.count
+        )
+
+        return MappedRequest(body: body, summary: summary)
+    }
+
+    private static func applyStopMarker(_ marker: String?, to input: OpenAIResponsesInput) -> OpenAIResponsesInput {
+        guard let marker, !marker.isEmpty else { return input }
+
+        switch input {
+        case .text(let text):
+            return .text(text + "\n\nВАЖНО: закончи ответ ровно строкой: \(marker)")
+        case .conversation(var messages):
+            if let last = messages.last {
+                let adjustedLast = OpenAIAPIInputMessage(
+                    role: last.role,
+                    content: [OpenAIAPIInputContent(
+                        type: "input_text",
+                        text: "\(last.content.first?.text ?? "")\n\nВАЖНО: закончи ответ ровно строкой: \(marker)"
+                    )]
+                )
+                messages[messages.count - 1] = adjustedLast
+            }
+            return .conversation(messages)
+        case .items(let items):
+            return .items(items)
+        }
+    }
+
+    private static func makeSummary(
+        input: OpenAIResponsesInput,
+        instructions: String?,
+        generation: LLMGenerationConfig,
+        toolsCount: Int
+    ) -> String {
+        let rolesSummary: String = {
+            switch input {
+            case .text:
+                return "text_input"
+            case .conversation(let messages):
+                let roles = messages.map(\.role).joined(separator: ",")
+                return "messages=\(messages.count) roles=[\(roles)]"
+            case .items(let items):
+                return "items=\(items.count)"
+            }
+        }()
+
+        let params = generation.summaryPairs()
+            .filter { pair in
+                pair.0 == "temperature" || pair.0 == "maxTokens" || pair.0 == "topP"
+            }
+            .map { "\($0)=\($1)" }
+            .joined(separator: ", ")
+
+        let instructionsFlag = instructions?.isEmpty == false ? "instructions=yes" : "instructions=no"
+        return [rolesSummary, instructionsFlag, "tools=\(toolsCount)", params.isEmpty ? "generation=none" : "generation={\(params)}"]
+            .joined(separator: " ")
+    }
+}
+
+struct OpenAIAPIInputMessage: Encodable {
+    let role: String
+    let content: [OpenAIAPIInputContent]
+}
+
+struct OpenAIAPIInputContent: Encodable {
+    let type: String
+    let text: String
+}
+
+enum OpenAIResponsesInput: Encodable {
+    case text(String)
+    case conversation([OpenAIAPIInputMessage])
+    case items([OpenAIInputItem])
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .text(let value):
+            try container.encode(value)
+        case .conversation(let messages):
+            try container.encode(messages)
+        case .items(let items):
+            try container.encode(items)
+        }
+    }
+}
+
+enum OpenAIInputItem: Encodable {
+    case functionCallOutput(callID: String, output: String)
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: DynamicCodingKey.self)
+
+        switch self {
+        case .functionCallOutput(let callID, let output):
+            try container.encode("function_call_output", forKey: DynamicCodingKey("type"))
+            try container.encode(callID, forKey: DynamicCodingKey("call_id"))
+            try container.encode(output, forKey: DynamicCodingKey("output"))
+        }
+    }
+}
+
+struct OpenAIFunctionToolDefinition: Encodable {
+    let type: String = "function"
+    let name: String
+    let description: String?
+    let parameters: RawJSONValue
 }
 
 enum JSONValue: Encodable {
@@ -102,13 +335,6 @@ struct OpenAIResponse {
 }
 
 struct OpenAIClient: LLMClient {
-    struct FunctionToolDefinition: Encodable {
-        let type: String = "function"
-        let name: String
-        let description: String?
-        let parameters: RawJSONValue
-    }
-
     struct FunctionToolCall {
         let callID: String
         let name: String
@@ -122,49 +348,6 @@ struct OpenAIClient: LLMClient {
         let toolCalls: [FunctionToolCall]
     }
 
-    private enum ResponsesInput: Encodable {
-        case text(String)
-        case conversation([APIInputMessage])
-        case items([APIInputItem])
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.singleValueContainer()
-            switch self {
-            case .text(let value):
-                try container.encode(value)
-            case .conversation(let messages):
-                try container.encode(messages)
-            case .items(let items):
-                try container.encode(items)
-            }
-        }
-    }
-
-    struct APIInputMessage: Encodable {
-        let role: String
-        let content: [APIInputContent]
-    }
-
-    struct APIInputContent: Encodable {
-        let type: String
-        let text: String
-    }
-
-    private enum APIInputItem: Encodable {
-        case functionCallOutput(callID: String, output: String)
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: DynamicCodingKey.self)
-
-            switch self {
-            case .functionCallOutput(let callID, let output):
-                try container.encode("function_call_output", forKey: DynamicCodingKey("type"))
-                try container.encode(callID, forKey: DynamicCodingKey("call_id"))
-                try container.encode(output, forKey: DynamicCodingKey("output"))
-            }
-        }
-    }
-
     private let session: URLSession
 
     init(session: URLSession = .shared) {
@@ -173,53 +356,10 @@ struct OpenAIClient: LLMClient {
 
     var capabilities: LLMCapabilities { .openAI }
 
-    private struct OpenAIRequest: Encodable {
-        let model: String
-        let input: ResponsesInput
-        let previousResponseID: String?
-        let instructions: String?
-        let temperature: Double?
-        let maxOutputTokens: Int?
-        let text: TextConfig?
-        let tools: [FunctionToolDefinition]?
-        let parallelToolCalls: Bool?
-
-        enum CodingKeys: String, CodingKey {
-            case model
-            case input
-            case previousResponseID = "previous_response_id"
-            case instructions
-            case temperature
-            case maxOutputTokens = "max_output_tokens"
-            case text
-            case tools
-            case parallelToolCalls = "parallel_tool_calls"
-        }
-    }
-
     private struct InputTokensRequest: Encodable {
         let model: String
-        let input: ResponsesInput
+        let input: OpenAIResponsesInput
         let instructions: String?
-    }
-
-    private struct TextConfig: Encodable {
-        let format: TextFormat?
-    }
-
-    private struct TextFormat: Encodable {
-        let type: String
-        let name: String?
-        let schema: JSONValue?
-        let strict: Bool?
-
-        static func plainText() -> TextFormat {
-            TextFormat(type: "text", name: nil, schema: nil, strict: nil)
-        }
-
-        static func jsonSchema(name: String, schema: JSONValue, strict: Bool) -> TextFormat {
-            TextFormat(type: "json_schema", name: name, schema: schema, strict: strict)
-        }
     }
 
     private struct APIResponsePayload: Decodable {
@@ -336,12 +476,12 @@ struct OpenAIClient: LLMClient {
     }
 
     private func sendToolConversation(
-        input: ResponsesInput,
+        input: OpenAIResponsesInput,
         previousResponseID: String? = nil,
         apiKey: String?,
         model: String,
         options: Options = .init(),
-        tools: [FunctionToolDefinition]
+        tools: [OpenAIFunctionToolDefinition]
     ) async throws -> ToolEnabledResponse {
         let payload = try await sendRequest(
             input: input,
@@ -386,7 +526,7 @@ struct OpenAIClient: LLMClient {
 
     private func countInputTokens(
         model: String,
-        input: ResponsesInput,
+        input: OpenAIResponsesInput,
         instructions: String?,
         apiKey: String?
     ) async throws -> Int {
@@ -469,7 +609,7 @@ struct OpenAIClient: LLMClient {
     }
 
     func sendTools(request: LLMToolRequest) async throws -> LLMToolResponse {
-        let input: ResponsesInput
+        let input: OpenAIResponsesInput
         switch request.input {
         case .text(let text):
             input = .text(text)
@@ -486,7 +626,7 @@ struct OpenAIClient: LLMClient {
             model: request.model,
             options: request.options,
             tools: request.tools.map {
-                FunctionToolDefinition(
+                OpenAIFunctionToolDefinition(
                     name: $0.name,
                     description: $0.description,
                     parameters: $0.parameters
@@ -513,7 +653,7 @@ struct OpenAIClient: LLMClient {
         )
     }
 
-    private func sendRequest(input: ResponsesInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
+    private func sendRequest(input: OpenAIResponsesInput, apiKey: String, modelId: String, options: Options) async throws -> OpenAIResponse {
         let payload = try await sendRequest(
             input: input,
             previousResponseID: nil,
@@ -566,12 +706,12 @@ struct OpenAIClient: LLMClient {
     }
 
     private func sendRequest(
-        input: ResponsesInput,
+        input: OpenAIResponsesInput,
         previousResponseID: String?,
         apiKey: String,
         modelId: String,
         options: Options,
-        tools: [FunctionToolDefinition]
+        tools: [OpenAIFunctionToolDefinition]
     ) async throws -> APIResponsePayload {
         guard let url = URL(string: "https://api.openai.com/v1/responses") else {
             throw OpenAIClientError.invalidURL
@@ -582,53 +722,19 @@ struct OpenAIClient: LLMClient {
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let finalInput: ResponsesInput
-        if let marker = options.stopMarker, !marker.isEmpty {
-            switch input {
-            case .text(let text):
-                finalInput = .text(text + "\n\nВАЖНО: закончи ответ ровно строкой: \(marker)")
-            case .conversation(var messages):
-                if let last = messages.last {
-                    let adjustedLast = APIInputMessage(
-                        role: last.role,
-                        content: [APIInputContent(type: "input_text", text: "\(last.content.first?.text ?? "")\n\nВАЖНО: закончи ответ ровно строкой: \(marker)")]
-                    )
-                    messages[messages.count - 1] = adjustedLast
-                }
-                finalInput = .conversation(messages)
-            case .items(let items):
-                finalInput = .items(items)
-            }
-        } else {
-            finalInput = input
-        }
-
-        let textConfig: TextConfig?
-        switch options.format {
-        case .plainText:
-            textConfig = TextConfig(format: .plainText())
-
-        case .jsonSchema(let name, let schema, let strict):
-            let format = TextFormat.jsonSchema(name: name, schema: schema, strict: strict)
-            textConfig = TextConfig(format: format)
-        }
-
         let modelDisplayName = OpenAIModel(rawValue: modelId)?.displayName ?? modelId
-        debugLog("request model=\(modelId) (\(modelDisplayName)) endpoint=https://api.openai.com/v1/responses")
-
-        let body = OpenAIRequest(
+        let mapped = OpenAIRequestMapper.map(
             model: modelId,
-            input: finalInput,
+            input: input,
             previousResponseID: previousResponseID,
-            instructions: options.instructions,
-            temperature: options.temperature,
-            maxOutputTokens: options.maxOutputTokens,
-            text: textConfig,
-            tools: tools.isEmpty ? nil : tools,
-            parallelToolCalls: tools.isEmpty ? nil : false
+            options: options,
+            tools: tools
+        )
+        debugLog(
+            "request model=\(modelId) (\(modelDisplayName)) endpoint=https://api.openai.com/v1/responses schema=openai.responses \(mapped.summary)"
         )
         let encoder = JSONEncoder()
-        request.httpBody = try encoder.encode(body)
+        request.httpBody = try encoder.encode(mapped.body)
 
         let (data, response) = try await session.data(for: request)
 
@@ -648,7 +754,7 @@ struct OpenAIClient: LLMClient {
         print("🧠 OpenAI \(message)")
     }
 
-    static func makeAPIInputMessages(from messages: [Message]) -> [APIInputMessage] {
+    static func makeAPIInputMessages(from messages: [Message]) -> [OpenAIAPIInputMessage] {
         messages.map { message in
             let contentType: String
             switch message.role {
@@ -658,9 +764,9 @@ struct OpenAIClient: LLMClient {
                 contentType = "input_text"
             }
 
-            return APIInputMessage(
+            return OpenAIAPIInputMessage(
                 role: message.role.rawValue,
-                content: [APIInputContent(type: contentType, text: message.content)]
+                content: [OpenAIAPIInputContent(type: contentType, text: message.content)]
             )
         }
     }
@@ -671,7 +777,7 @@ struct OpenAIClient: LLMClient {
         return trimmed
     }
 
-    private func makeResponsesInput(from input: LLMInput) -> ResponsesInput {
+    private func makeResponsesInput(from input: LLMInput) -> OpenAIResponsesInput {
         switch input {
         case .text(let text):
             return .text(text)

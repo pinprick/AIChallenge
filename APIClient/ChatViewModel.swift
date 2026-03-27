@@ -38,7 +38,7 @@ final class ChatViewModel: ObservableObject {
             let instructions = preset.instructionsString
 
             // Resolve temperature from settings.
-            let temperature = AppSettings.temperature()
+            let generation = AppSettings.generationConfig()
 
             // Log request details for debugging.
             print("USER PROMPT: \(trimmed)")
@@ -51,10 +51,10 @@ final class ChatViewModel: ObservableObject {
                 print("INSTRUCTIONS: NONE")
                 print("EFFECTIVE REQUEST: \(trimmed)")
             }
-            print("TEMPERATURE: \(temperature)")
+            print("GENERATION: \(generation.summaryPairs().map { "\($0)=\($1)" }.joined(separator: ", "))")
 
             // Build OpenAI options from settings.
-            let options = buildOptionsFromSettings(instructions: instructions, temperature: temperature)
+            let options = buildOptionsFromSettings(instructions: instructions, generation: generation)
             let result = try await client.sendMessage(input: trimmed, apiKey: apiKey, options: options)
             responseText = result
         } catch let error as OpenAIClientError {
@@ -68,7 +68,7 @@ final class ChatViewModel: ObservableObject {
 
     // MARK: - Helpers
 
-    private func buildOptionsFromSettings(instructions: String?, temperature: Double) -> Options {
+    private func buildOptionsFromSettings(instructions: String?, generation: LLMGenerationConfig) -> Options {
         let formatSetting = AppSettings.outputFormat()
 
         let format: Options.Format
@@ -104,15 +104,13 @@ final class ChatViewModel: ObservableObject {
             )
         }
 
-        let maxTokens = AppSettings.maxOutputTokens()
         let stopMarker = AppSettings.stopMarker()
 
         return Options(
             format: format,
-            maxOutputTokens: maxTokens,
             stopMarker: stopMarker,
             instructions: instructions,
-            temperature: temperature
+            generation: generation
         )
     }
 }

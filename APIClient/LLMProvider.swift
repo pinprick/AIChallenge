@@ -241,7 +241,7 @@ final class AppLLMClient: LLMClient {
         let configuration = configurationProvider()
         let client = factory.makeClient(configuration: configuration)
         debugLog(
-            "send provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration))"
+            "send provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration)) generation={\(generationSummary(for: request.options.generation))}"
         )
         let resolvedRequest = LLMRequest(
             model: request.model.isEmpty ? configuration.model : request.model,
@@ -256,7 +256,7 @@ final class AppLLMClient: LLMClient {
         let configuration = configurationProvider()
         let client = factory.makeClient(configuration: configuration)
         debugLog(
-            "send_tools provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration))"
+            "send_tools provider=\(configuration.providerKind.rawValue) service=\(serviceName(for: configuration.providerKind)) model=\(request.model.isEmpty ? configuration.model : request.model) endpoint=\(endpointDescription(for: configuration)) generation={\(generationSummary(for: request.options.generation))}"
         )
         let resolvedRequest = LLMToolRequest(
             model: request.model.isEmpty ? configuration.model : request.model,
@@ -309,6 +309,11 @@ final class AppLLMClient: LLMClient {
     private func debugLog(_ message: String) {
         guard AppSettings.verboseLogging() else { return }
         print("🧠 AppLLMClient \(message)")
+    }
+
+    private func generationSummary(for generation: LLMGenerationConfig) -> String {
+        let pairs = generation.summaryPairs().map { "\($0)=\($1)" }
+        return pairs.isEmpty ? "none" : pairs.joined(separator: ", ")
     }
 }
 

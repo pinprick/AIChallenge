@@ -47,6 +47,10 @@ struct SettingsView: View {
 
     @State private var instructionPreset: AppSettings.InstructionPreset = .none
     @AppStorage("app_temperature") private var temperature: Double = 0.7
+    @State private var topPText: String = ""
+    @State private var topKText: String = ""
+    @State private var repeatPenaltyText: String = ""
+    @State private var generationContextWindowText: String = ""
     @State private var tokenCounterMode: AppSettings.TokenCounterModeSetting = .remotePreflight
     @State private var overflowSendMode: AppSettings.OverflowSendModeSetting = .blockBeforeSend
     @State private var verboseLogging: Bool = false
@@ -281,7 +285,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section(header: Text("Temperature")) {
+            Section(header: Text("Generation")) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Temperature")
@@ -295,6 +299,55 @@ struct SettingsView: View {
                 Text("Controls randomness. Lower values (0.0-0.5) are more deterministic, higher values (1.0-2.0) are more creative.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+
+                HStack {
+                    Text("Top P")
+                    Spacer()
+                    TextField("auto", text: $topPText)
+                        .keyboardType(.decimalPad)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 100)
+                }
+                Text("Applies nucleus sampling when supported. OpenAI and Ollama can use this.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                if providerKind == .localHTTP {
+                    HStack {
+                        Text("Top K")
+                        Spacer()
+                        TextField("auto", text: $topKText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 100)
+                    }
+
+                    HStack {
+                        Text("Repeat penalty")
+                        Spacer()
+                        TextField("auto", text: $repeatPenaltyText)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 100)
+                    }
+
+                    HStack {
+                        Text("Context window")
+                        Spacer()
+                        TextField("auto", text: $generationContextWindowText)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .frame(maxWidth: 100)
+                    }
+
+                    Text("These local-only fields map to Ollama options: top_k, repeat_penalty and num_ctx.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Local-only controls such as top_k, repeat_penalty and num_ctx are hidden for OpenAI and are not sent.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section(header: Text("MCP")) {
@@ -410,6 +463,18 @@ struct SettingsView: View {
         }
         .onChange(of: temperature) { newValue in
             AppSettings.setTemperature(newValue)
+        }
+        .onChange(of: topPText) { _ in
+            persistTopP()
+        }
+        .onChange(of: topKText) { _ in
+            persistTopK()
+        }
+        .onChange(of: repeatPenaltyText) { _ in
+            persistRepeatPenalty()
+        }
+        .onChange(of: generationContextWindowText) { _ in
+            persistGenerationContextWindow()
         }
         .onChange(of: tokenCounterMode) { newValue in
             AppSettings.setTokenCounterMode(newValue)
@@ -570,6 +635,10 @@ struct SettingsView: View {
 
         // Temperature
         temperature = AppSettings.temperature()
+        topPText = AppSettings.topP().map { String($0) } ?? ""
+        topKText = AppSettings.topK().map(String.init) ?? ""
+        repeatPenaltyText = AppSettings.repeatPenalty().map { String($0) } ?? ""
+        generationContextWindowText = AppSettings.generationContextWindow().map(String.init) ?? ""
     }
 
     private func persistMaxTokens() {
@@ -598,5 +667,37 @@ struct SettingsView: View {
         }
 
         AppSettings.setStopMarker(stopMarkerText.isEmpty ? nil : stopMarkerText)
+    }
+
+    private func persistTopP() {
+        let filtered = topPText.filter { $0.isNumber || $0 == "." }
+        if filtered != topPText {
+            topPText = filtered
+        }
+        AppSettings.setTopP(Double(filtered))
+    }
+
+    private func persistTopK() {
+        let filtered = topKText.filter(\.isNumber)
+        if filtered != topKText {
+            topKText = filtered
+        }
+        AppSettings.setTopK(Int(filtered))
+    }
+
+    private func persistRepeatPenalty() {
+        let filtered = repeatPenaltyText.filter { $0.isNumber || $0 == "." }
+        if filtered != repeatPenaltyText {
+            repeatPenaltyText = filtered
+        }
+        AppSettings.setRepeatPenalty(Double(filtered))
+    }
+
+    private func persistGenerationContextWindow() {
+        let filtered = generationContextWindowText.filter(\.isNumber)
+        if filtered != generationContextWindowText {
+            generationContextWindowText = filtered
+        }
+        AppSettings.setGenerationContextWindow(Int(filtered))
     }
 }
