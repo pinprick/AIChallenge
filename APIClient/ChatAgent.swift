@@ -161,6 +161,15 @@ final class ChatAgent {
         guard !trimmed.isEmpty else {
             throw OpenAIClientError.requestFailed
         }
+        let strategyKind = strategyOverride ?? AppSettings.contextStrategyKind()
+
+        if let helpCommand = ProjectHelpCommand.parse(trimmed) {
+            return try await handleProjectHelpCommand(
+                helpCommand,
+                userText: trimmed,
+                strategyKind: strategyKind
+            )
+        }
 
         let generationRuntime = activeGenerationRuntime()
         lastGenerationRuntimeForLogging = generationRuntime
@@ -168,7 +177,6 @@ final class ChatAgent {
         let executionClient = generationRuntime.client
         let modelName = generationRuntime.modelName
         let effectiveOverflowHandling = overflowHandling ?? appOverflowHandlingSetting()
-        let strategyKind = strategyOverride ?? AppSettings.contextStrategyKind()
         let windowSize = max(6, min(30, windowSizeOverride ?? AppSettings.contextWindowSize()))
         let strategy = ContextStrategyFactory.make(kind: strategyKind)
         logGenerationRoute(
@@ -412,7 +420,7 @@ final class ChatAgent {
 
         do {
             var executionOutcome: ToolLoopOutcome
-            if conversationMode == .simpleChat || !executionClient.capabilities.supportsToolCalling {
+            if !executionClient.capabilities.supportsToolCalling {
                 let plainResponse = try await executionClient.sendConversation(
                     messages: requestMessagesForSend,
                     apiKey: apiKey,
@@ -756,6 +764,87 @@ final class ChatAgent {
 
             throw error
         }
+    }
+
+    private func handleProjectHelpCommand(
+        _ command: ProjectHelpCommand,
+        userText: String,
+        strategyKind: ContextStrategyKind
+    ) async throws -> AgentResponse {
+        let generationRuntime = activeGenerationRuntime()
+        lastGenerationRuntimeForLogging = generationRuntime
+
+        var workingChat = chat
+        let userMessage = Message(chatId: chat.id, role: .user, content: userText)
+        workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
+        chat = workingChat
+        updateTitleIfNeeded(from: userText)
+
+        let helpResponse = await ProjectHelpCommandHandler(
+            ragService: ragService,
+            mcpOrchestrator: mcpOrchestrator
+        ).handle(
+            command: command,
+            client: generationRuntime.client,
+            apiKey: generationRuntime.apiKey,
+            generationBackend: generationRuntime.backend,
+            generationModel: generationRuntime.modelName
+        )
+
+        chat.lastRAGContext = helpResponse.ragContext
+        chat.lastRAGDebugSnapshot = helpResponse.snapshot
+
+        let assistantMessage = Message(
+            chatId: chat.id,
+            role: .assistant,
+            content: helpResponse.text,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            latencyMs: 0,
+            grounding: MessageGrounding(snapshot: helpResponse.snapshot)
+        )
+        chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
+        chat.agentRunTraces.append(makePlainChatTrace(userText: userText, responseText: helpResponse.text))
+        chat.updatedAt = Date()
+
+        let turn = TurnRecord(
+            userText: userText,
+            requestInputDump: "[PROJECT_HELP]\n\(userText)",
+            responseText: helpResponse.text,
+            rawError: nil,
+            metrics: TurnMetrics(
+                userMessageTokens: 0,
+                historyTokens: 0,
+                systemTokens: 0,
+                plannedInputTokens: 0,
+                requestInputTokens: 0,
+                responseOutputTokens: 0,
+                totalTokens: 0,
+                costInput: nil,
+                costOutput: nil,
+                costTotal: nil,
+                modelName: "project_help",
+                tokenCountMode: "project_help",
+                isLocalEstimate: true,
+                timestamp: Date(),
+                latencyMs: 0,
+                overflowPlanned: false,
+                overflowError: false,
+                errorDescription: nil
+            )
+        )
+
+        chat.turns.append(turn)
+        try store.save(chat: chat)
+        printLog(for: turn)
+
+        return AgentResponse(
+            fullText: helpResponse.text,
+            usageTokens: LLMUsage(inputTokens: 0, outputTokens: 0),
+            modelId: "project_help",
+            turn: turn
+        )
     }
 
     func runComparison(prompt overridePrompt: String? = nil) async throws -> [BenchmarkEntry] {
@@ -1505,6 +1594,9 @@ final class ChatAgent {
                 ])
             )
         }
+        verboseLog(
+            "🧠 mcp_tools_available count=\(availableTools.count) names=[\(availableTools.map(\.name).joined(separator: ", "))]"
+        )
 
         var trace = AgentRunTrace(userText: userText)
         var responseID: String?
