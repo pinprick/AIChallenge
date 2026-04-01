@@ -61,6 +61,7 @@ final class ChatAgent {
     var taskContext: TaskContext? { chat.taskContext }
     var taskArtifacts: [TaskArtifact] { chat.taskArtifacts }
     var lastRawJSONResponse: String? { chat.lastRawJSONResponse }
+    var lastCodeReviewResult: CodeReviewResult? { chat.lastCodeReviewResult }
     var lastScheduleResponse: ScheduleLLMResponse? { chat.lastScheduleResponse }
     var planArtifact: PlanArtifact? { chat.planArtifact }
     var executionArtifact: ExecutionArtifact? { chat.executionArtifact }
@@ -166,6 +167,14 @@ final class ChatAgent {
         if let helpCommand = ProjectHelpCommand.parse(trimmed) {
             return try await handleProjectHelpCommand(
                 helpCommand,
+                userText: trimmed,
+                strategyKind: strategyKind
+            )
+        }
+
+        if let reviewCommand = CodeReviewCommand.parse(trimmed) {
+            return try await handleCodeReviewCommand(
+                reviewCommand,
                 userText: trimmed,
                 strategyKind: strategyKind
             )
@@ -843,6 +852,104 @@ final class ChatAgent {
             fullText: helpResponse.text,
             usageTokens: LLMUsage(inputTokens: 0, outputTokens: 0),
             modelId: "project_help",
+            turn: turn
+        )
+    }
+
+    private func handleCodeReviewCommand(
+        _ command: CodeReviewCommand,
+        userText: String,
+        strategyKind: ContextStrategyKind
+    ) async throws -> AgentResponse {
+        let generationRuntime = activeGenerationRuntime()
+        lastGenerationRuntimeForLogging = generationRuntime
+
+        var workingChat = chat
+        let userMessage = Message(chatId: chat.id, role: .user, content: userText)
+        workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
+        chat = workingChat
+        updateTitleIfNeeded(from: userText)
+
+        let reviewResponse = await CodeReviewCommandHandler(
+            ragService: ragService,
+            mcpOrchestrator: mcpOrchestrator
+        ).handle(
+            command: command,
+            client: generationRuntime.client,
+            apiKey: generationRuntime.apiKey,
+            generationModel: generationRuntime.modelName
+        )
+
+        chat.lastRAGContext = reviewResponse.ragContext
+        chat.lastRAGDebugSnapshot = nil
+        chat.lastRawJSONResponse = nil
+        chat.lastCodeReviewResult = reviewResponse.result
+
+        let assistantMessage = Message(
+            chatId: chat.id,
+            role: .assistant,
+            content: reviewResponse.text,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            latencyMs: 0,
+            grounding: nil
+        )
+        chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
+        chat.agentRunTraces.append(makePlainChatTrace(userText: userText, responseText: reviewResponse.text))
+        chat.updatedAt = Date()
+
+        let turn = TurnRecord(
+            userText: userText,
+            requestInputDump: "[CODE_REVIEW]\n\(userText)",
+            responseText: reviewResponse.result?.markdownText ?? reviewResponse.text,
+            rawError: nil,
+            metrics: TurnMetrics(
+                userMessageTokens: 0,
+                historyTokens: 0,
+                systemTokens: 0,
+                plannedInputTokens: 0,
+                requestInputTokens: 0,
+                responseOutputTokens: 0,
+                totalTokens: 0,
+                costInput: nil,
+                costOutput: nil,
+                costTotal: nil,
+                modelName: "code_review",
+                tokenCountMode: "code_review",
+                isLocalEstimate: true,
+                timestamp: Date(),
+                latencyMs: 0,
+                overflowPlanned: false,
+                overflowError: false,
+                errorDescription: nil
+            )
+        )
+
+        if let result = reviewResponse.result {
+            chat.appendArtifactsDeduplicated([
+                TaskArtifact(
+                    id: "review-\(turn.id.uuidString)",
+                    type: .summary,
+                    title: "Code Review",
+                    stage: chat.taskContext?.stage ?? .planning,
+                    content: result.summary,
+                    items: result.changedFiles,
+                    language: "markdown",
+                    createdAt: Date(),
+                    sourceTurnID: turn.id
+                )
+            ])
+        }
+
+        chat.turns.append(turn)
+        try store.save(chat: chat)
+        printLog(for: turn)
+
+        return AgentResponse(
+            fullText: reviewResponse.text,
+            usageTokens: LLMUsage(inputTokens: 0, outputTokens: 0),
+            modelId: "code_review",
             turn: turn
         )
     }

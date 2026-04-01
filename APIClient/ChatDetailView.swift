@@ -41,6 +41,9 @@ struct ChatDetailView: View {
     @State private var expandedArtifactIDs: Set<String> = []
     @State private var isRawJSONExpanded: Bool = false
     @State private var isGroundedQuotesExpanded: Bool = false
+    @State private var loadingStatusText: String = "Thinking..."
+    @State private var shareURL: URL?
+    @State private var isShowingShareSheet: Bool = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -61,6 +64,7 @@ struct ChatDetailView: View {
                         responseSection(
                             artifacts: agent.taskArtifacts,
                             rawJSON: agent.lastRawJSONResponse,
+                            reviewResult: agent.lastCodeReviewResult,
                             scheduleResponse: agent.lastScheduleResponse,
                             latestTrace: agent.agentRunTraces.last,
                             conversationMode: agent.taskContext?.conversationMode ?? .simpleChat
@@ -71,7 +75,7 @@ struct ChatDetailView: View {
             }
 
             if isLoading {
-                ProgressView("Thinking...")
+                ProgressView(loadingStatusText)
             }
 
             if let latestTurn {
@@ -268,6 +272,11 @@ struct ChatDetailView: View {
         } message: {
             Text(savedMessage)
         }
+        .sheet(isPresented: $isShowingShareSheet, onDismiss: { shareURL = nil }) {
+            if let shareURL {
+                ShareSheet(activityItems: [shareURL])
+            }
+        }
         .confirmationDialog(
             "Save to Working Memory",
             isPresented: Binding(
@@ -458,11 +467,16 @@ struct ChatDetailView: View {
     private func responseSection(
         artifacts: [TaskArtifact],
         rawJSON: String?,
+        reviewResult: CodeReviewResult?,
         scheduleResponse: ScheduleLLMResponse?,
         latestTrace: AgentRunTrace?,
         conversationMode: ConversationMode
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let reviewResult {
+                reviewResultCard(reviewResult)
+            }
+
             if conversationMode == .structuredTask, let scheduleResponse {
                 scheduleDebugCard(scheduleResponse)
             }
@@ -519,6 +533,39 @@ struct ChatDetailView: View {
         .padding(10)
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private func reviewResultCard(_ result: CodeReviewResult) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Latest Review")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("Share") {
+                    shareReview(result)
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if let branch = result.branch, !branch.isEmpty {
+                Text("Branch: \(branch)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(result.summary)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Bugs: \(result.bugs.count) • Architecture: \(result.architectureIssues.count) • Recommendations: \(result.recommendations.count)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
     }
 
     @ViewBuilder
@@ -710,6 +757,7 @@ struct ChatDetailView: View {
         guard let agent else { return }
 
         isLoading = true
+        loadingStatusText = CodeReviewCommand.parse(trimmed) == nil ? "Thinking..." : "Running review pipeline..."
         errorMessage = nil
 
         do {
@@ -729,6 +777,7 @@ struct ChatDetailView: View {
         }
 
         isLoading = false
+        loadingStatusText = "Thinking..."
     }
 
     private func metricsPreview(for turn: TurnRecord) -> String {
@@ -957,5 +1006,14 @@ struct ChatDetailView: View {
     private func prettyParameters(_ parameters: [String: RawJSONValue]) -> String {
         let object = RawJSONValue.object(parameters)
         return object.prettyPrintedString() ?? "{}"
+    }
+
+    private func shareReview(_ result: CodeReviewResult) {
+        do {
+            shareURL = try CodeReviewExporter.exportMarkdownFile(for: result)
+            isShowingShareSheet = true
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 }
