@@ -43,6 +43,13 @@ struct ContentView: View {
             }
 
             NavigationStack {
+                SupportChatView()
+            }
+            .tabItem {
+                Label("Support", systemImage: "person.text.rectangle")
+            }
+
+            NavigationStack {
                 LongTermMemoryView(store: userMemoryStore)
             }
             .tabItem {
