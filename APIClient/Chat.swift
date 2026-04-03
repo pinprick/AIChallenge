@@ -315,6 +315,7 @@ struct Chat: Codable, Identifiable {
     var taskArtifacts: [TaskArtifact]
     var lastRawJSONResponse: String?
     var lastCodeReviewResult: CodeReviewResult?
+    var lastFileAssistantResult: FileAssistantResult?
     var planArtifact: PlanArtifact?
     var executionArtifact: ExecutionArtifact?
     var validationArtifact: ValidationArtifact?
@@ -350,6 +351,7 @@ struct Chat: Codable, Identifiable {
         taskArtifacts: [TaskArtifact] = [],
         lastRawJSONResponse: String? = nil,
         lastCodeReviewResult: CodeReviewResult? = nil,
+        lastFileAssistantResult: FileAssistantResult? = nil,
         planArtifact: PlanArtifact? = nil,
         executionArtifact: ExecutionArtifact? = nil,
         validationArtifact: ValidationArtifact? = nil,
@@ -384,6 +386,7 @@ struct Chat: Codable, Identifiable {
         self.taskArtifacts = taskArtifacts
         self.lastRawJSONResponse = lastRawJSONResponse
         self.lastCodeReviewResult = lastCodeReviewResult
+        self.lastFileAssistantResult = lastFileAssistantResult
         self.planArtifact = planArtifact
         self.executionArtifact = executionArtifact
         self.validationArtifact = validationArtifact
@@ -420,6 +423,7 @@ struct Chat: Codable, Identifiable {
         case taskArtifacts
         case lastRawJSONResponse
         case lastCodeReviewResult
+        case lastFileAssistantResult
         case planArtifact
         case executionArtifact
         case validationArtifact
@@ -458,6 +462,7 @@ struct Chat: Codable, Identifiable {
         taskArtifacts = try container.decodeIfPresent([TaskArtifact].self, forKey: .taskArtifacts) ?? []
         lastRawJSONResponse = try container.decodeIfPresent(String.self, forKey: .lastRawJSONResponse)
         lastCodeReviewResult = try container.decodeIfPresent(CodeReviewResult.self, forKey: .lastCodeReviewResult)
+        lastFileAssistantResult = try container.decodeIfPresent(FileAssistantResult.self, forKey: .lastFileAssistantResult)
         planArtifact = try container.decodeIfPresent(PlanArtifact.self, forKey: .planArtifact)
         executionArtifact = try container.decodeIfPresent(ExecutionArtifact.self, forKey: .executionArtifact)
         validationArtifact = try container.decodeIfPresent(ValidationArtifact.self, forKey: .validationArtifact)

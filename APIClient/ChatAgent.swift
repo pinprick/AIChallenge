@@ -62,6 +62,7 @@ final class ChatAgent {
     var taskArtifacts: [TaskArtifact] { chat.taskArtifacts }
     var lastRawJSONResponse: String? { chat.lastRawJSONResponse }
     var lastCodeReviewResult: CodeReviewResult? { chat.lastCodeReviewResult }
+    var lastFileAssistantResult: FileAssistantResult? { chat.lastFileAssistantResult }
     var lastScheduleResponse: ScheduleLLMResponse? { chat.lastScheduleResponse }
     var planArtifact: PlanArtifact? { chat.planArtifact }
     var executionArtifact: ExecutionArtifact? { chat.executionArtifact }
@@ -175,6 +176,14 @@ final class ChatAgent {
         if let reviewCommand = CodeReviewCommand.parse(trimmed) {
             return try await handleCodeReviewCommand(
                 reviewCommand,
+                userText: trimmed,
+                strategyKind: strategyKind
+            )
+        }
+
+        if let fileCommand = FileAssistantCommand.parse(trimmed) {
+            return try await handleFileAssistantCommand(
+                fileCommand,
                 userText: trimmed,
                 strategyKind: strategyKind
             )
@@ -950,6 +959,88 @@ final class ChatAgent {
             fullText: reviewResponse.text,
             usageTokens: LLMUsage(inputTokens: 0, outputTokens: 0),
             modelId: "code_review",
+            turn: turn
+        )
+    }
+
+    private func handleFileAssistantCommand(
+        _ command: FileAssistantCommand,
+        userText: String,
+        strategyKind: ContextStrategyKind
+    ) async throws -> AgentResponse {
+        let generationRuntime = activeGenerationRuntime()
+        lastGenerationRuntimeForLogging = generationRuntime
+
+        var workingChat = chat
+        let userMessage = Message(chatId: chat.id, role: .user, content: userText)
+        workingChat.appendMessageUsingCurrentStrategy(userMessage, strategy: strategyKind)
+        chat = workingChat
+        updateTitleIfNeeded(from: userText)
+
+        let response = await FileAssistantCommandHandler(
+            mcpOrchestrator: mcpOrchestrator
+        ).handle(
+            command: command,
+            client: generationRuntime.client,
+            apiKey: generationRuntime.apiKey,
+            generationModel: generationRuntime.modelName
+        )
+
+        chat.lastRawJSONResponse = nil
+        chat.lastCodeReviewResult = nil
+        chat.lastScheduleResponse = nil
+        chat.lastFileAssistantResult = response.result
+
+        let assistantMessage = Message(
+            chatId: chat.id,
+            role: .assistant,
+            content: response.text,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            latencyMs: 0,
+            grounding: nil
+        )
+        chat.appendMessageUsingCurrentStrategy(assistantMessage, strategy: strategyKind)
+        chat.agentRunTraces.append(response.trace)
+        chat.appendArtifactsDeduplicated(response.artifacts)
+        chat.updatedAt = Date()
+
+        let turn = TurnRecord(
+            userText: userText,
+            requestInputDump: "[FILE_ASSISTANT]\n\(userText)",
+            responseText: response.text,
+            rawError: nil,
+            metrics: TurnMetrics(
+                userMessageTokens: 0,
+                historyTokens: 0,
+                systemTokens: 0,
+                plannedInputTokens: 0,
+                requestInputTokens: 0,
+                responseOutputTokens: 0,
+                totalTokens: 0,
+                costInput: nil,
+                costOutput: nil,
+                costTotal: nil,
+                modelName: "file_assistant",
+                tokenCountMode: "file_assistant",
+                isLocalEstimate: true,
+                timestamp: Date(),
+                latencyMs: 0,
+                overflowPlanned: false,
+                overflowError: false,
+                errorDescription: nil
+            )
+        )
+
+        chat.turns.append(turn)
+        try store.save(chat: chat)
+        printLog(for: turn)
+
+        return AgentResponse(
+            fullText: response.text,
+            usageTokens: LLMUsage(inputTokens: 0, outputTokens: 0),
+            modelId: "file_assistant",
             turn: turn
         )
     }

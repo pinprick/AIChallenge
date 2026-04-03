@@ -65,6 +65,7 @@ struct ChatDetailView: View {
                             artifacts: agent.taskArtifacts,
                             rawJSON: agent.lastRawJSONResponse,
                             reviewResult: agent.lastCodeReviewResult,
+                            fileAssistantResult: agent.lastFileAssistantResult,
                             scheduleResponse: agent.lastScheduleResponse,
                             latestTrace: agent.agentRunTraces.last,
                             conversationMode: agent.taskContext?.conversationMode ?? .simpleChat
@@ -468,6 +469,7 @@ struct ChatDetailView: View {
         artifacts: [TaskArtifact],
         rawJSON: String?,
         reviewResult: CodeReviewResult?,
+        fileAssistantResult: FileAssistantResult?,
         scheduleResponse: ScheduleLLMResponse?,
         latestTrace: AgentRunTrace?,
         conversationMode: ConversationMode
@@ -475,6 +477,10 @@ struct ChatDetailView: View {
         VStack(alignment: .leading, spacing: 10) {
             if let reviewResult {
                 reviewResultCard(reviewResult)
+            }
+
+            if let fileAssistantResult {
+                fileAssistantCard(fileAssistantResult)
             }
 
             if conversationMode == .structuredTask, let scheduleResponse {
@@ -561,6 +567,48 @@ struct ChatDetailView: View {
             Text("Bugs: \(result.bugs.count) • Architecture: \(result.architectureIssues.count) • Recommendations: \(result.recommendations.count)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(Color(.tertiarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder
+    private func fileAssistantCard(_ result: FileAssistantResult) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Latest File Assistant")
+                .font(.subheadline.weight(.semibold))
+
+            Text(result.summary)
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Task: \(result.request.taskType.rawValue) • Tools: \(result.toolCalls.count) • Files: \(result.analyzedFiles.count)")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+
+            if !result.analyzedFiles.isEmpty {
+                Text(result.analyzedFiles.prefix(4).map { "• \($0)" }.joined(separator: "\n"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let editResult = result.editResult {
+                Text("Updated: \(editResult.path)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                if let diff = editResult.diff, !diff.isEmpty {
+                    Text(diff)
+                        .font(.system(.caption2, design: .monospaced))
+                        .lineLimit(10)
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .background(Color(.quaternarySystemFill))
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
@@ -757,7 +805,13 @@ struct ChatDetailView: View {
         guard let agent else { return }
 
         isLoading = true
-        loadingStatusText = CodeReviewCommand.parse(trimmed) == nil ? "Thinking..." : "Running review pipeline..."
+        if CodeReviewCommand.parse(trimmed) != nil {
+            loadingStatusText = "Running review pipeline..."
+        } else if FileAssistantCommand.parse(trimmed) != nil {
+            loadingStatusText = "Running file assistant..."
+        } else {
+            loadingStatusText = "Thinking..."
+        }
         errorMessage = nil
 
         do {
